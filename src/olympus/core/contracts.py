@@ -177,12 +177,13 @@ def _normalize_repo_item(raw: str) -> str:
 
 def _check_evidence_refs(refs: Sequence[str]) -> None:
     for ref in refs:
-        m = _EVIDENCE_REF_RE.match(ref.strip())
-        if m is None:
+        match = _EVIDENCE_REF_RE.match(ref.strip())
+        if match is None:
             raise ValueError(f"evidence ref must be workspace-relative 'path:line', got {ref!r}")
-        _normalize_repo_relative_path(m.group("path"), field_name="evidence_refs")
-        if m.group("end") and int(m.group("end")) < int(m.group("start")):
+        _normalize_repo_relative_path(match.group("path"), field_name="evidence_refs")
+        if match.group("end") and int(match.group("end")) < int(match.group("start")):
             raise ValueError(f"evidence ref line range is inverted: {ref!r}")
+
 
 class _RouteBase(StrictModel):
     option_id: str = Field(min_length=1)
@@ -195,11 +196,12 @@ class _RouteBase(StrictModel):
 
     @model_validator(mode="after")
     def _check_route(self) -> Self:
-        if any(not p.strip() for p in self.target_paths):
+        if any(not path.strip() for path in self.target_paths):
             raise ValueError(f"{self.option_id} has an empty target path")
         if self.invalidated and not (self.invalidated_reason or "").strip():
             raise ValueError(f"invalidated route {self.option_id} must state a reason")
         return self
+
 
 class RepoContextBrief(StrictModel):
     summary: str = Field(min_length=1)
@@ -207,12 +209,15 @@ class RepoContextBrief(StrictModel):
     key_seams: list[str] = Field(default_factory=list)
     existing_constraints: list[str] = Field(default_factory=list)
 
+
 class RouteOption(_RouteBase):
-    constraint_axis: Literal["minimal_diff", "clean_seam", "failure_first"]
+    constraint_axis: Literal["minimal_diff", "clean_seam", "failure_first", "custom"]
+    custom_constraint: str | None = None
     summary: str = Field(min_length=1)
     estimated_blast_radius: Literal["small", "medium", "large"] = "medium"
     revision_index: int = Field(default=0, ge=0)
     near_duplicate_warning: str | None = None
+
 
 class ChallengeItem(StrictModel):
     challenge_id: str = Field(min_length=1)
@@ -239,6 +244,7 @@ class ChallengeItem(StrictModel):
         _check_evidence_refs(self.evidence_refs)
         return self
 
+
 class DivergencePoint(StrictModel):
     divergence_id: str = Field(min_length=1)
     axis: str = Field(min_length=1)
@@ -251,9 +257,11 @@ class DivergencePoint(StrictModel):
             raise ValueError(f"DivergencePoint {self.divergence_id} requires >= 2 distinct options")
         return self
 
+
 class DeliberationReview(StrictModel):
     challenges: list[ChallengeItem] = Field(default_factory=list)
     divergences: list[DivergencePoint] = Field(default_factory=list)
+
 
 class ChallengeResponse(StrictModel):
     challenge_id: str = Field(min_length=1)
@@ -269,15 +277,18 @@ class ChallengeResponse(StrictModel):
             raise ValueError(f"response to {self.challenge_id} requires claimed_tradeoff")
         return self
 
+
 class OptionRevision(_RouteBase):
     revision_index: int = Field(default=1, ge=1)
     summary: str = ""
     responses: list[ChallengeResponse] = Field(default_factory=list)
 
+
 class DissentDispositionRecord(StrictModel):
     challenge_id: str = Field(min_length=1)
     disposition: DissentDisposition
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class DirectionDecision(FingerprintedModel):
     decision_id: str = Field(default_factory=lambda: new_id("dec"))
@@ -290,6 +301,7 @@ class DirectionDecision(FingerprintedModel):
     def _hash_payload(self) -> dict[str, Any]:
         return self.model_dump(exclude={"content_hash"}, mode="python")
 
+
 class DeliberationChoice(StrictModel):
     choice_id: str = Field(min_length=1)
     question: str = Field(min_length=1)
@@ -297,6 +309,7 @@ class DeliberationChoice(StrictModel):
     why_it_matters: str = ""
     recommended_default: str | None = None
     blocking: bool = True
+
 
 class CodeConflictItem(StrictModel):
     conflict_id: str = Field(min_length=1)
@@ -309,6 +322,7 @@ class CodeConflictItem(StrictModel):
         _check_evidence_refs(self.evidence_refs)
         return self
 
+
 class DeliberationSummary(StrictModel):
     stage: Literal["align_deliberation", "design_deliberation", "design_spec"]
     choices: list[DeliberationChoice] = Field(default_factory=list)
@@ -319,28 +333,42 @@ class DeliberationSummary(StrictModel):
 
     @property
     def unresolved_blocking_ids(self) -> list[str]:
-        ids = [n.id for n in self.blocking_notes if not n.resolved]
-        ex = [c.conflict_id for c in self.code_conflicts if c.blocking and c.conflict_id not in ids]
-        return [*ids, *ex]
+        note_ids = [note.id for note in self.blocking_notes if not note.resolved]
+        conflict_ids = [
+            conflict.conflict_id
+            for conflict in self.code_conflicts
+            if conflict.blocking and conflict.conflict_id not in note_ids
+        ]
+        return [*note_ids, *conflict_ids]
 
     @property
     def has_open_items(self) -> bool:
         return bool(
-            self.choices or self.code_conflicts or any(not n.resolved for n in self.merged_notes)
+            self.choices
+            or self.code_conflicts
+            or any(not note.resolved for note in self.merged_notes)
         )
 
+
 def _text_shingles(text: str) -> set[str]:
-    out: set[str] = set()
-    for tok in _NOTE_WORD_RE.findall(" ".join(text.lower().split())):
-        is_cjk = "\u3400" <= tok[0] <= "\u9fff" and len(tok) > 2
-        out.update(tok[i : i + 2] for i in range(len(tok) - 1)) if is_cjk else out.add(tok)
-    return out
+    shingles: set[str] = set()
+    for token in _NOTE_WORD_RE.findall(" ".join(text.lower().split())):
+        is_cjk = "\u3400" <= token[0] <= "\u9fff" and len(token) > 2
+        if is_cjk:
+            shingles.update(token[idx : idx + 2] for idx in range(len(token) - 1))
+        else:
+            shingles.add(token)
+    return shingles
+
 
 def _jaccard(left: set[str], right: set[str]) -> float:
     return len(left & right) / len(left | right) if left and right else 0.0
 
-def _norm_alnum(text: str) -> str:
-    return " ".join("".join(c for c in text.lower() if c.isalnum() or c.isspace()).split())
+
+def norm_alnum(text: str) -> str:
+    """Normalize text to lowercase alphanumeric/space tokens for deterministic deduplication."""
+    return " ".join("".join(ch for ch in text.lower() if ch.isalnum() or ch.isspace()).split())
+
 
 def merge_critique_notes(
     notes: Sequence[CritiqueNote], *, similarity_threshold: float = 0.65
@@ -349,82 +377,120 @@ def merge_critique_notes(
     shingles: list[set[str]] = []
     suppressed = 0
     for note in notes:
-        cur, norm = _text_shingles(note.summary), _norm_alnum(note.summary)
-        refs = set(note.evidence_refs)
-        hit = next((
-            i for i, ex in enumerate(merged)
-            if (norm and norm == _norm_alnum(ex.summary))
-            or (sim := _jaccard(cur, shingles[i])) >= similarity_threshold
-            or ((refs & set(ex.evidence_refs)) and sim >= 0.35)
-        ), None)
+        current_shingles = _text_shingles(note.summary)
+        normalized = norm_alnum(note.summary)
+        note_refs = set(note.evidence_refs)
+        hit = next(
+            (
+                idx
+                for idx, existing in enumerate(merged)
+                if (normalized and normalized == norm_alnum(existing.summary))
+                or (sim := _jaccard(current_shingles, shingles[idx])) >= similarity_threshold
+                or (bool(note_refs & set(existing.evidence_refs)) and sim >= 0.35)
+            ),
+            None,
+        )
         if hit is None:
             merged.append(note)
-            shingles.append(cur)
+            shingles.append(current_shingles)
             continue
         suppressed += 1
-        ex = merged[hit]
-        merged[hit] = ex.model_copy(update={
-            "evidence_refs": list(dict.fromkeys([*ex.evidence_refs, *note.evidence_refs])),
-            "severity": max(ex.severity, note.severity, key=lambda item: _SEVERITY_RANK[item]),
-        })
-        shingles[hit] |= cur
+        existing = merged[hit]
+        merged_refs = list(dict.fromkeys([*existing.evidence_refs, *note.evidence_refs]))
+        merged[hit] = existing.model_copy(
+            update={
+                "evidence_refs": merged_refs,
+                "severity": max(
+                    existing.severity, note.severity, key=lambda item: _SEVERITY_RANK[item]
+                ),
+            }
+        )
+        shingles[hit] |= current_shingles
     return merged, suppressed
+
 
 def detect_near_duplicate_routes(
     options: Sequence[RouteOption], *, overlap_threshold: float = 0.75
 ) -> list[tuple[str, str]]:
     normed = [
-        (o.option_id, {p for r in o.target_paths if (p := _normalize_repo_item(r))},
-         {s for r in o.key_seams if (s := _normalize_repo_item(r))})
-        for o in options
+        (
+            opt.option_id,
+            {path for raw in opt.target_paths if (path := _normalize_repo_item(raw))},
+            {seam for raw in opt.key_seams if (seam := _normalize_repo_item(raw))},
+        )
+        for opt in options
     ]
     pairs: list[tuple[str, str]] = []
-    for i, (lid, lp, ls) in enumerate(normed):
-        for rid, rp, rs in normed[i + 1 :]:
-            ssim = 1.0 if (not ls and not rs) else _jaccard(ls, rs)
-            if lid != rid and min(_jaccard(lp, rp), ssim) >= overlap_threshold:
-                pairs.append((lid, rid))
+    for idx, (left_id, left_paths, left_seams) in enumerate(normed):
+        for right_id, right_paths, right_seams in normed[idx + 1 :]:
+            seam_sim = (
+                1.0 if (not left_seams and not right_seams) else _jaccard(left_seams, right_seams)
+            )
+            path_sim = _jaccard(left_paths, right_paths)
+            if left_id != right_id and min(path_sim, seam_sim) >= overlap_threshold:
+                pairs.append((left_id, right_id))
     return pairs
 
+
+def _route_structural_signature(
+    route: _RouteBase,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    return (
+        frozenset(p for raw in route.target_paths if (p := _normalize_repo_item(raw))),
+        frozenset(s for raw in route.key_seams if (s := _normalize_repo_item(raw))),
+        frozenset(a.strip() for a in route.assumptions if a.strip()),
+    )
+
+
 def validate_revision_answers(
-    revision: OptionRevision, challenges: Sequence[ChallengeItem],
-    *, previous: RouteOption | None = None,
+    revision: OptionRevision,
+    challenges: Sequence[ChallengeItem],
+    *,
+    previous: RouteOption | OptionRevision | None = None,
 ) -> list[str]:
     owned = {c.challenge_id for c in challenges if c.target_option_id == revision.option_id}
-    ans = [r.challenge_id for r in revision.responses]
-    errs = [
-        f"{lbl}: {', '.join(ids)}"
-        for lbl, ids in (
-            ("unanswered challenges", () if revision.invalidated else sorted(owned - set(ans))),
-            ("duplicated responses", sorted({cid for cid in ans if ans.count(cid) > 1})),
-            ("responses target unknown challenges", sorted(set(ans) - owned)),
+    answered = [resp.challenge_id for resp in revision.responses]
+    missing_ids = () if revision.invalidated else sorted(owned - set(answered))
+    errors = [
+        f"{label}: {', '.join(ids)}"
+        for label, ids in (
+            ("unanswered challenges", missing_ids),
+            ("duplicated responses", sorted({cid for cid in answered if answered.count(cid) > 1})),
+            ("responses target unknown challenges", sorted(set(answered) - owned)),
         )
         if ids
     ]
-    def _sig(rv: _RouteBase) -> tuple[Any, ...]:
-        return (
-            [_normalize_repo_item(p) for p in rv.target_paths],
-            [_normalize_repo_item(s) for s in rv.key_seams],
-            [a.strip() for a in rv.assumptions if a.strip()],
-        )
     if (
-        previous is not None and not revision.invalidated
-        and any(r.decision == "revised" for r in revision.responses)
-        and _sig(previous) == _sig(revision)
+        previous is not None
+        and not revision.invalidated
+        and any(resp.decision == "revised" for resp in revision.responses)
+        and _route_structural_signature(previous) == _route_structural_signature(revision)
     ):
-        errs.append("revision claims 'revised' without structural changes")
-    return errs
+        errors.append("revision claims 'revised' without structural changes")
+    return errors
+
 
 def pending_blocking_challenge_ids(challenges: Sequence[ChallengeItem]) -> list[str]:
     return [
-        c.challenge_id for c in challenges
-        if c.severity == CritiqueSeverity.BLOCKING and c.disposition is None and not c.resolved
+        challenge.challenge_id
+        for challenge in challenges
+        if (
+            challenge.severity == CritiqueSeverity.BLOCKING
+            and challenge.disposition is None
+            and not challenge.resolved
+        )
     ]
+
 
 def unresolved_fact_challenge_ids(challenges: Sequence[ChallengeItem]) -> list[str]:
     return [
-        c.challenge_id for c in challenges
-        if c.kind == "fact_verification" and c.disposition is None and not c.resolved
+        challenge.challenge_id
+        for challenge in challenges
+        if (
+            challenge.kind == "fact_verification"
+            and challenge.disposition is None
+            and not challenge.resolved
+        )
     ]
 
 

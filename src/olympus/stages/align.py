@@ -24,8 +24,8 @@ from olympus.core.contracts import (
     RunStatus,
     SpecStatus,
     StrictModel,
-    _norm_alnum,
     merge_critique_notes,
+    norm_alnum,
 )
 from olympus.core.control import (
     RunControl,
@@ -688,61 +688,110 @@ def has_pending_resynthesis(
     return _needs_clarification_resynthesis(spec, [], strict_canonical=strict_canonical)
 
 
-def _merge_delib_items(
+def _merge_deliberation_items(
     items: Sequence[Any], list_field: str, match_fn: Callable[[Any, Any], bool]
 ) -> tuple[list[Any], int]:
     merged: list[Any] = []
     dupes = 0
     for item in items:
-        if (hit := next((i for i, c in enumerate(merged) if match_fn(c, item)), None)) is None:
+        hit = next((idx for idx, existing in enumerate(merged) if match_fn(existing, item)), None)
+        if hit is None:
             merged.append(item)
             continue
         dupes += 1
-        cur = merged[hit]
-        vals = list(dict.fromkeys([*getattr(cur, list_field), *getattr(item, list_field)]))
-        merged[hit] = cur.model_copy(
-            update={list_field: vals, "blocking": cur.blocking or item.blocking}
+        existing = merged[hit]
+        merged_values = list(
+            dict.fromkeys([*getattr(existing, list_field), *getattr(item, list_field)])
+        )
+        merged[hit] = existing.model_copy(
+            update={list_field: merged_values, "blocking": existing.blocking or item.blocking}
         )
     return merged, dupes
 
-def _same_conflict(a: CodeConflictItem, b: CodeConflictItem) -> bool:
-    sa, sb = _norm_alnum(a.summary), _norm_alnum(b.summary)
-    return (bool(sa) and sa == sb) or set(a.evidence_refs) == set(b.evidence_refs)
+
+def _same_conflict(left: CodeConflictItem, right: CodeConflictItem) -> bool:
+    left_summary, right_summary = norm_alnum(left.summary), norm_alnum(right.summary)
+    return (
+        bool(left_summary) and left_summary == right_summary
+    ) or set(left.evidence_refs) == set(right.evidence_refs)
 
 
-def _fuse_deliberation_into_spec(
-    spec: GoalSpec, raw_notes: Sequence[CritiqueNote], summary: DeliberationSummary
-) -> GoalSpec:
-    """Keep verbatim minority_notes and wire Stage 1 choices/conflicts into GoalSpec blockers."""
-    notes, ambs = [*spec.minority_notes, *raw_notes], list(spec.open_ambiguities)
-    note_ids = {n.id for n in notes}
-    blk = {r for n in notes if n.severity == CritiqueSeverity.BLOCKING for r in n.evidence_refs}
-    for c in summary.code_conflicts:
-        if c.blocking and c.conflict_id not in note_ids and not (set(c.evidence_refs) & blk):
-            notes.append(CritiqueNote(
-                id=c.conflict_id, perspective=CritiquePerspective.ENGINEERING,
-                severity=CritiqueSeverity.BLOCKING, summary=c.summary,
-                evidence_refs=list(c.evidence_refs),
-            ))
-            note_ids.add(c.conflict_id)
-    seen_ids, seen_q = {a.id for a in ambs}, {_norm_alnum(a.question) for a in ambs}
-    for ch in summary.choices:
-        if ch.choice_id not in seen_ids and not (
-            (qk := _norm_alnum(ch.question)) and qk in seen_q
+def _fuse_deliberation_into_spec(spec: GoalSpec, summary: DeliberationSummary) -> GoalSpec:
+    """Fuse deduplicated summary notes/conflicts/choices into GoalSpec blockers."""
+    notes = list(spec.minority_notes)
+    note_ids = {note.id for note in notes}
+    for merged_note in summary.merged_notes:
+        if merged_note.id not in note_ids:
+            notes.append(merged_note)
+            note_ids.add(merged_note.id)
+
+    blocking_refs = {
+        ref
+        for note in notes
+        if note.severity == CritiqueSeverity.BLOCKING
+        for ref in note.evidence_refs
+    }
+    for conflict in summary.code_conflicts:
+        if (
+            conflict.blocking
+            and conflict.conflict_id not in note_ids
+            and not (set(conflict.evidence_refs) & blocking_refs)
         ):
-            default = ch.recommended_default or (ch.options[0] if ch.options else "Minimal")
-            ambs.append(AmbiguityItem(
-                id=ch.choice_id, question=ch.question, options=list(ch.options),
-                blocking=ch.blocking,
-                impact=ch.why_it_matters or "Scope decision surfaced during Stage 1 review",
-                default_assumption=default,
-            ))
-            seen_ids.add(ch.choice_id)
-            if qk:
-                seen_q.add(qk)
-    return spec.model_copy(update={
-        "minority_notes": notes, "open_ambiguities": ambs, "status": SpecStatus.AWAITING_HUMAN,
-    })
+            notes.append(
+                CritiqueNote(
+                    id=conflict.conflict_id,
+                    perspective=CritiquePerspective.ENGINEERING,
+                    severity=CritiqueSeverity.BLOCKING,
+                    summary=conflict.summary,
+                    evidence_refs=list(conflict.evidence_refs),
+                )
+            )
+            note_ids.add(conflict.conflict_id)
+
+    ambiguities = list(spec.open_ambiguities)
+    seen_ids = {amb.id for amb in ambiguities}
+    seen_questions = {norm_alnum(amb.question) for amb in ambiguities}
+    for choice in summary.choices:
+        q_key = norm_alnum(choice.question)
+        if choice.choice_id in seen_ids or (q_key and q_key in seen_questions):
+            continue
+        default_answer = choice.recommended_default or (
+            choice.options[0] if choice.options else "Minimal"
+        )
+        ambiguities.append(
+            AmbiguityItem(
+                id=choice.choice_id,
+                question=choice.question,
+                options=list(choice.options),
+                blocking=choice.blocking,
+                impact=choice.why_it_matters or "Scope decision surfaced during Stage 1 review",
+                default_assumption=default_answer,
+            )
+        )
+        seen_ids.add(choice.choice_id)
+        if q_key:
+            seen_questions.add(q_key)
+
+    return spec.model_copy(
+        update={
+            "minority_notes": notes,
+            "open_ambiguities": ambiguities,
+            "status": SpecStatus.AWAITING_HUMAN,
+        }
+    )
+
+
+def _round_completed_event(summary: DeliberationSummary) -> tuple[str, str, dict[str, Any]]:
+    return (
+        "align",
+        "deliberation.round_completed",
+        {
+            "stage": summary.stage,
+            "round_index": 0,
+            "trigger": "initial",
+            "summary": summary.model_dump(mode="json"),
+        },
+    )
 
 
 class AlignStage:
@@ -908,13 +957,26 @@ class AlignStage:
         )
 
         spec = draft.model_copy(update={"status": SpecStatus.AWAITING_HUMAN})
+        delib_summary: DeliberationSummary | None = None
         if enable_critique:
-            raw_notes, summary = self._collect_critique(
+            mid = self.store.get_run(run_id)
+            mid_events = self.store.list_events(run_id)
+            if (
+                mid["status"] in (RunStatus.PAUSED, RunStatus.CANCELLED)
+                or latest_revision_event_seq(mid_events) > entry_restart_seq
+            ):
+                raise ConcurrencyConflictError(
+                    f"Run {run_id} was revised or interrupted before critique"
+                )
+            raw_notes, delib_summary = self._collect_critique(
                 run_id=run_id, spec=spec, aggregate=deliberate
             )
-            spec = self._persist_critique_outcome(
-                spec=spec, raw_notes=raw_notes, summary=summary, run_id=run_id
-            )
+            if delib_summary is not None:
+                spec = _fuse_deliberation_into_spec(spec, delib_summary)
+            else:
+                spec = spec.model_copy(
+                    update={"minority_notes": [*spec.minority_notes, *raw_notes]}
+                )
         latest = self.store.get_run(run_id)
         latest_events = self.store.list_events(run_id)
         if (
@@ -924,23 +986,28 @@ class AlignStage:
             raise ConcurrencyConflictError(
                 f"Run {run_id} was revised or interrupted during alignment"
             )
+        save_events: list[tuple[str, str, dict[str, Any]]] = [
+            (
+                "align",
+                "spec.aligned",
+                {
+                    "spec_id": spec.spec_id,
+                    "version": spec.version,
+                    "spec_hash": spec.content_hash,
+                },
+            )
+        ]
+        if delib_summary is not None:
+            save_events.append(_round_completed_event(delib_summary))
         saved_rev = self.store.save_spec(
             run_id,
             spec,
             actor="align",
             expected_revision=int(latest["state_revision"]),
-            extra_events=[
-                (
-                    "align",
-                    "spec.aligned",
-                    {
-                        "spec_id": spec.spec_id,
-                        "version": spec.version,
-                        "spec_hash": spec.content_hash,
-                    },
-                )
-            ],
+            extra_events=save_events,
         )
+        if delib_summary is not None:
+            self._write_deliberation_artifact(run_id=run_id, summary=delib_summary)
         if exhausted_violations:
             self.store.append_event(
                 run_id=run_id,
@@ -972,8 +1039,18 @@ class AlignStage:
         if spec is None:
             raise ValueError(f"Run {run_id} has no GoalSpec to critique")
         raw_notes, summary = self._collect_critique(run_id=run_id, spec=spec, aggregate=aggregate)
-        updated = self._persist_critique_outcome(
-            spec=spec, raw_notes=raw_notes, summary=summary, run_id=run_id
+        if summary is not None:
+            updated = _fuse_deliberation_into_spec(spec, summary)
+            self.store.save_spec(
+                run_id, updated, actor="align", extra_events=[_round_completed_event(summary)]
+            )
+            self._write_deliberation_artifact(run_id=run_id, summary=summary)
+            return updated
+        updated = spec.model_copy(
+            update={
+                "minority_notes": [*spec.minority_notes, *raw_notes],
+                "status": SpecStatus.AWAITING_HUMAN,
+            }
         )
         self.store.save_spec(run_id, updated, actor="align")
         return updated
@@ -1049,48 +1126,50 @@ class AlignStage:
     def _collect_critique(
         self, *, run_id: str, spec: GoalSpec, aggregate: bool
     ) -> tuple[list[CritiqueNote], DeliberationSummary | None]:
+        if aggregate:
+            self.store.append_event(
+                run_id=run_id,
+                stage="align",
+                event_type="deliberation.round_started",
+                actor="align",
+                payload={"stage": "align_deliberation", "round_index": 0, "trigger": "initial"},
+            )
         outputs = self._run_parallel_critique(run_id=run_id, spec=spec)
-        raw_notes = [n for _, o in outputs for n in o.notes]
+        raw_notes = [note for _, out in outputs for note in out.notes]
         if not aggregate:
             return raw_notes, None
-        merged, sup = merge_critique_notes(raw_notes)
-        ch, cd = _merge_delib_items(
-            [x for _, o in outputs for x in o.choices], "options",
-            lambda a, b: (_norm_alnum(a.question) or a.choice_id)
-            == (_norm_alnum(b.question) or b.choice_id),
+        merged_notes, suppressed_notes = merge_critique_notes(raw_notes)
+        choices, dup_choices = _merge_deliberation_items(
+            [choice for _, out in outputs for choice in out.choices],
+            "options",
+            lambda left, right: (norm_alnum(left.question) or left.choice_id)
+            == (norm_alnum(right.question) or right.choice_id),
         )
-        cf, kd = _merge_delib_items(
-            [x for _, o in outputs for x in o.code_conflicts], "evidence_refs", _same_conflict
+        conflicts, dup_conflicts = _merge_deliberation_items(
+            [conflict for _, out in outputs for conflict in out.code_conflicts],
+            "evidence_refs",
+            _same_conflict,
         )
         return raw_notes, DeliberationSummary(
-            stage="align_deliberation", choices=ch, code_conflicts=cf,
-            blocking_notes=[n for n in merged if n.severity == CritiqueSeverity.BLOCKING],
-            merged_notes=merged, suppressed_duplicates=sup + cd + kd,
+            stage="align_deliberation",
+            choices=choices,
+            code_conflicts=conflicts,
+            blocking_notes=[
+                note for note in merged_notes if note.severity == CritiqueSeverity.BLOCKING
+            ],
+            merged_notes=merged_notes,
+            suppressed_duplicates=suppressed_notes + dup_choices + dup_conflicts,
         )
 
-    def _persist_critique_outcome(
-        self, *, spec: GoalSpec, raw_notes: Sequence[CritiqueNote],
-        summary: DeliberationSummary | None, run_id: str,
-    ) -> GoalSpec:
-        if summary is None:
-            return spec.model_copy(update={
-                "minority_notes": [*spec.minority_notes, *raw_notes],
-                "status": SpecStatus.AWAITING_HUMAN,
-            })
-        payload = summary.model_dump(mode="json")
-        ev: dict[str, Any] = {"stage": summary.stage, "round_index": 0, "trigger": "initial"}
-        if self.trace_dir is not None:
-            t = self.trace_dir / run_id / "deliberation-align.json"
-            t.parent.mkdir(parents=True, exist_ok=True)
-            t.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        for etype, data in (
-            ("deliberation.round_started", ev),
-            ("deliberation.round_completed", {**ev, "summary": payload}),
-        ):
-            self.store.append_event(
-                run_id=run_id, stage="align", event_type=etype, actor="align", payload=data
-            )
-        return _fuse_deliberation_into_spec(spec, raw_notes, summary)
+    def _write_deliberation_artifact(self, *, run_id: str, summary: DeliberationSummary) -> None:
+        if self.trace_dir is None:
+            return
+        target = self.trace_dir / run_id / "deliberation-align.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(summary.model_dump(mode="json"), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
 
     def resynthesize_after_clarification(
         self,

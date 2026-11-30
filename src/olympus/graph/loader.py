@@ -576,17 +576,20 @@ def _gate_violations(
     gate: str, artifact: Any, runtime: WorkflowRuntime | None, run_id: str
 ) -> list[str]:
     if gate == "spec" and isinstance(artifact, GoalSpec):
-        return validate_goal_spec(
-            artifact.model_copy(update={"open_ambiguities": [], "minority_notes": []})
-        )
+        strict_ears = artifact.deliverable_kind is not None or bool(artifact.observable_surfaces)
+        clean = artifact.model_copy(update={"open_ambiguities": [], "minority_notes": []})
+        return validate_goal_spec(clean, strict_ears=strict_ears)
     if gate == "design" and isinstance(artifact, DesignSpec):
         spec = runtime.store.get_run(run_id).get("spec") if runtime is not None else None
         return validate_design_spec(artifact, spec, strict_v2=True)
     if gate == "plan" and runtime is not None:
         snap = runtime.store.get_run(run_id)
         return validate_plan(
-            artifact, snap.get("spec"), design=snap.get("design"),
+            artifact,
+            snap.get("spec"),
+            design=snap.get("design"),
             workspace_root=runtime.workspace_root,
+            topology=runtime.topology,
         )
     return []
 
