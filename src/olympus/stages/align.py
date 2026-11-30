@@ -4,20 +4,28 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field
 
 from olympus.core.contracts import (
+    AmbiguityItem,
+    CodeConflictItem,
     CritiqueNote,
     CritiquePerspective,
+    CritiqueSeverity,
+    DeliberationChoice,
+    DeliberationSummary,
     GoalSpec,
     RunEvent,
     RunStatus,
     SpecStatus,
     StrictModel,
+    _norm_alnum,
+    merge_critique_notes,
 )
 from olympus.core.control import (
     RunControl,
@@ -28,7 +36,14 @@ from olympus.core.control import (
 )
 from olympus.core.dag import validate_goal_spec
 from olympus.core.store import ConcurrencyConflictError, RunStore
-from olympus.harness.driver import DriverRegistry, ExecutionDriversConfig
+from olympus.harness.driver import (
+    AgentDriver,
+    DriverRegistry,
+    ExecutionDriversConfig,
+    ModelProviderFactory,
+    default_driver_factories,
+    resolve_driver_spec,
+)
 from olympus.harness.structured import run_structured_turn
 from olympus.providers.base import LLMProvider
 from olympus.stages.common import format_workspace_inventory, resolve_stage_driver
@@ -37,6 +52,8 @@ from olympus.tools.aci import WorkspaceToolkit
 
 class CritiqueOutput(StrictModel):
     notes: list[CritiqueNote] = Field(default_factory=list)
+    choices: list[DeliberationChoice] = Field(default_factory=list)
+    code_conflicts: list[CodeConflictItem] = Field(default_factory=list)
 
 
 def _scope_directive(
@@ -180,8 +197,24 @@ Rules:
 _CRITIQUE_SYSTEM_TEMPLATE = """You are a cold-start read-only {perspective} reviewer.
 Inspect the draft GoalSpec (and repository files if needed) and report ONLY real omissions,
 hidden contradictions, feasibility risks, or untestable acceptance criteria.
-Do NOT invent scores or rewrite the spec. If no issues exist, return {{"notes": []}}.
-Output ONLY valid JSON matching {{"notes": [...]}} with no `$comment`, `$schema`, or extra keys."""
+Do NOT invent scores, vote, or rewrite the spec.
+If no issues exist, return {{"notes": [], "choices": [], "code_conflicts": []}}.
+Output ONLY valid JSON matching CritiqueOutput with no `$comment`, `$schema`, or extra keys."""
+
+_CRITIQUE_DIRECTIVES: dict[CritiquePerspective, str] = {
+    CritiquePerspective.PRODUCT: (
+        "Scope directive: focus ONLY on scope boundaries, missing journeys, and scope cuts "
+        "(minimal vs full); ignore internals. Surface genuine scope forks in `choices`."
+    ),
+    CritiquePerspective.QA: (
+        "Testability directive: focus ONLY on ambiguous wording, unverifiable acceptance criteria, "
+        "and edge cases; ignore internals. Quote the exact criterion text."
+    ),
+    CritiquePerspective.ENGINEERING: (
+        "Constraint directive: inspect read-only for repo constraints and interface conflicts; "
+        "no module splits yet. Cite `path:line` in `evidence_refs`; set `blocking` only if blocked."
+    ),
+}
 
 _MAX_BLOCKING_AMBIGUITIES = 3
 _LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)、])\s*")
@@ -655,6 +688,63 @@ def has_pending_resynthesis(
     return _needs_clarification_resynthesis(spec, [], strict_canonical=strict_canonical)
 
 
+def _merge_delib_items(
+    items: Sequence[Any], list_field: str, match_fn: Callable[[Any, Any], bool]
+) -> tuple[list[Any], int]:
+    merged: list[Any] = []
+    dupes = 0
+    for item in items:
+        if (hit := next((i for i, c in enumerate(merged) if match_fn(c, item)), None)) is None:
+            merged.append(item)
+            continue
+        dupes += 1
+        cur = merged[hit]
+        vals = list(dict.fromkeys([*getattr(cur, list_field), *getattr(item, list_field)]))
+        merged[hit] = cur.model_copy(
+            update={list_field: vals, "blocking": cur.blocking or item.blocking}
+        )
+    return merged, dupes
+
+def _same_conflict(a: CodeConflictItem, b: CodeConflictItem) -> bool:
+    sa, sb = _norm_alnum(a.summary), _norm_alnum(b.summary)
+    return (bool(sa) and sa == sb) or set(a.evidence_refs) == set(b.evidence_refs)
+
+
+def _fuse_deliberation_into_spec(
+    spec: GoalSpec, raw_notes: Sequence[CritiqueNote], summary: DeliberationSummary
+) -> GoalSpec:
+    """Keep verbatim minority_notes and wire Stage 1 choices/conflicts into GoalSpec blockers."""
+    notes, ambs = [*spec.minority_notes, *raw_notes], list(spec.open_ambiguities)
+    note_ids = {n.id for n in notes}
+    blk = {r for n in notes if n.severity == CritiqueSeverity.BLOCKING for r in n.evidence_refs}
+    for c in summary.code_conflicts:
+        if c.blocking and c.conflict_id not in note_ids and not (set(c.evidence_refs) & blk):
+            notes.append(CritiqueNote(
+                id=c.conflict_id, perspective=CritiquePerspective.ENGINEERING,
+                severity=CritiqueSeverity.BLOCKING, summary=c.summary,
+                evidence_refs=list(c.evidence_refs),
+            ))
+            note_ids.add(c.conflict_id)
+    seen_ids, seen_q = {a.id for a in ambs}, {_norm_alnum(a.question) for a in ambs}
+    for ch in summary.choices:
+        if ch.choice_id not in seen_ids and not (
+            (qk := _norm_alnum(ch.question)) and qk in seen_q
+        ):
+            default = ch.recommended_default or (ch.options[0] if ch.options else "Minimal")
+            ambs.append(AmbiguityItem(
+                id=ch.choice_id, question=ch.question, options=list(ch.options),
+                blocking=ch.blocking,
+                impact=ch.why_it_matters or "Scope decision surfaced during Stage 1 review",
+                default_assumption=default,
+            ))
+            seen_ids.add(ch.choice_id)
+            if qk:
+                seen_q.add(qk)
+    return spec.model_copy(update={
+        "minority_notes": notes, "open_ambiguities": ambs, "status": SpecStatus.AWAITING_HUMAN,
+    })
+
+
 class AlignStage:
     """First-principles requirements alignment: probe -> optional critique -> clarify -> freeze."""
 
@@ -667,6 +757,7 @@ class AlignStage:
         trace_dir: Path | None = None,
         execution_drivers: ExecutionDriversConfig | None = None,
         driver_registry: DriverRegistry | None = None,
+        model_provider: ModelProviderFactory | None = None,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -674,6 +765,7 @@ class AlignStage:
         self.trace_dir = trace_dir
         self.execution_drivers = execution_drivers or ExecutionDriversConfig.resolve()
         self.driver_registry = driver_registry
+        self.model_provider = model_provider
 
     def _trace_file(self, run_id: str, name: str) -> Path | None:
         if self.trace_dir is None:
@@ -687,6 +779,7 @@ class AlignStage:
         raw_goal: str,
         constraints: list[str] | None = None,
         enable_critique: bool = False,
+        deliberate: bool = False,
         max_steps: int = 16,
         strict_canonical: bool = False,
         workspace_mode: str | None = None,
@@ -814,16 +907,14 @@ class AlignStage:
             on_validation_exhausted=record_validation_failure,
         )
 
-        notes: list[CritiqueNote] = list(draft.minority_notes)
+        spec = draft.model_copy(update={"status": SpecStatus.AWAITING_HUMAN})
         if enable_critique:
-            notes.extend(self._run_parallel_critique(run_id=run_id, spec=draft))
-
-        spec = draft.model_copy(
-            update={
-                "minority_notes": notes,
-                "status": SpecStatus.AWAITING_HUMAN,
-            }
-        )
+            raw_notes, summary = self._collect_critique(
+                run_id=run_id, spec=spec, aggregate=deliberate
+            )
+            spec = self._persist_critique_outcome(
+                spec=spec, raw_notes=raw_notes, summary=summary, run_id=run_id
+            )
         latest = self.store.get_run(run_id)
         latest_events = self.store.list_events(run_id)
         if (
@@ -875,20 +966,21 @@ class AlignStage:
         )
         return spec
 
-    def critique_spec(self, *, run_id: str) -> GoalSpec:
-        """Run the parallel cold-start critique and persist the merged notes."""
-        snap = self.store.get_run(run_id)
-        spec: GoalSpec | None = snap["spec"]
+    def critique_spec(self, *, run_id: str, aggregate: bool = False) -> GoalSpec:
+        """Run the parallel cold-start critique and persist notes (plus optional summary)."""
+        spec: GoalSpec | None = self.store.get_run(run_id)["spec"]
         if spec is None:
             raise ValueError(f"Run {run_id} has no GoalSpec to critique")
-        notes = [*spec.minority_notes, *self._run_parallel_critique(run_id=run_id, spec=spec)]
-        updated = spec.model_copy(
-            update={"minority_notes": notes, "status": SpecStatus.AWAITING_HUMAN}
+        raw_notes, summary = self._collect_critique(run_id=run_id, spec=spec, aggregate=aggregate)
+        updated = self._persist_critique_outcome(
+            spec=spec, raw_notes=raw_notes, summary=summary, run_id=run_id
         )
         self.store.save_spec(run_id, updated, actor="align")
         return updated
 
-    def _run_parallel_critique(self, *, run_id: str, spec: GoalSpec) -> list[CritiqueNote]:
+    def _run_parallel_critique(
+        self, *, run_id: str, spec: GoalSpec
+    ) -> list[tuple[CritiquePerspective, CritiqueOutput]]:
         """Run isolated cold-start read-only critique perspectives in parallel."""
         perspectives = (
             CritiquePerspective.PRODUCT,
@@ -898,17 +990,18 @@ class AlignStage:
 
         critique_schema = json.dumps(CritiqueOutput.model_json_schema(), ensure_ascii=False)
 
-        def run_one(perspective: CritiquePerspective) -> list[CritiqueNote]:
-            driver, driver_model = resolve_stage_driver(
-                settings=self.execution_drivers,
-                registry=self.driver_registry,
-                provider=self.provider,
-                store=self.store,
-                run_id=run_id,
+        def run_one(
+            perspective: CritiquePerspective,
+        ) -> tuple[CritiquePerspective, CritiqueOutput]:
+            driver, driver_model = self._resolve_critique_driver(
+                run_id=run_id, perspective=perspective
             )
             toolkit = WorkspaceToolkit(self.workspace_root, read_only=True)
             inventory = format_workspace_inventory(toolkit)
-            sys_prompt = _CRITIQUE_SYSTEM_TEMPLATE.format(perspective=perspective.value)
+            sys_prompt = (
+                f"{_CRITIQUE_SYSTEM_TEMPLATE.format(perspective=perspective.value)}\n"
+                f"{_CRITIQUE_DIRECTIVES[perspective]}"
+            )
             user_prompt = (
                 f"Workspace root: {self.workspace_root}\n"
                 f"{inventory}\n"
@@ -930,13 +1023,74 @@ class AlignStage:
                 trace_path=self._trace_file(run_id, f"align-critic-{perspective.value}"),
                 max_steps=10,
             )
-            return out.notes
+            return perspective, out
 
-        collected: list[CritiqueNote] = []
         with ThreadPoolExecutor(max_workers=len(perspectives)) as pool:
-            for notes in pool.map(run_one, perspectives):
-                collected.extend(notes)
-        return collected
+            return list(pool.map(run_one, perspectives))
+
+    def _resolve_critique_driver(
+        self, *, run_id: str, perspective: CritiquePerspective
+    ) -> tuple[AgentDriver, str | None]:
+        base, p = self.execution_drivers, perspective.value
+        chosen = next(
+            (base.resolve_driver_for_role(r) for r in (
+                f"critic:{p}", f"align_critic:{p}", p, "critic"
+            ) if r in base.role_drivers),
+            base.reviewer_driver if base.reviewer_driver != "auto" else base.stage_driver,
+        )
+        settings = base.model_copy(update={"stage_driver": chosen})
+        spec = resolve_driver_spec(settings.stage_driver, provider=self.provider)
+        factories = default_driver_factories(
+            store=self.store, run_id=run_id, provider=self.provider,
+            execution_drivers=settings, model_provider=self.model_provider,
+        )
+        return (self.driver_registry or DriverRegistry()).with_factories(factories).resolve(spec)
+
+    def _collect_critique(
+        self, *, run_id: str, spec: GoalSpec, aggregate: bool
+    ) -> tuple[list[CritiqueNote], DeliberationSummary | None]:
+        outputs = self._run_parallel_critique(run_id=run_id, spec=spec)
+        raw_notes = [n for _, o in outputs for n in o.notes]
+        if not aggregate:
+            return raw_notes, None
+        merged, sup = merge_critique_notes(raw_notes)
+        ch, cd = _merge_delib_items(
+            [x for _, o in outputs for x in o.choices], "options",
+            lambda a, b: (_norm_alnum(a.question) or a.choice_id)
+            == (_norm_alnum(b.question) or b.choice_id),
+        )
+        cf, kd = _merge_delib_items(
+            [x for _, o in outputs for x in o.code_conflicts], "evidence_refs", _same_conflict
+        )
+        return raw_notes, DeliberationSummary(
+            stage="align_deliberation", choices=ch, code_conflicts=cf,
+            blocking_notes=[n for n in merged if n.severity == CritiqueSeverity.BLOCKING],
+            merged_notes=merged, suppressed_duplicates=sup + cd + kd,
+        )
+
+    def _persist_critique_outcome(
+        self, *, spec: GoalSpec, raw_notes: Sequence[CritiqueNote],
+        summary: DeliberationSummary | None, run_id: str,
+    ) -> GoalSpec:
+        if summary is None:
+            return spec.model_copy(update={
+                "minority_notes": [*spec.minority_notes, *raw_notes],
+                "status": SpecStatus.AWAITING_HUMAN,
+            })
+        payload = summary.model_dump(mode="json")
+        ev: dict[str, Any] = {"stage": summary.stage, "round_index": 0, "trigger": "initial"}
+        if self.trace_dir is not None:
+            t = self.trace_dir / run_id / "deliberation-align.json"
+            t.parent.mkdir(parents=True, exist_ok=True)
+            t.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        for etype, data in (
+            ("deliberation.round_started", ev),
+            ("deliberation.round_completed", {**ev, "summary": payload}),
+        ):
+            self.store.append_event(
+                run_id=run_id, stage="align", event_type=etype, actor="align", payload=data
+            )
+        return _fuse_deliberation_into_spec(spec, raw_notes, summary)
 
     def resynthesize_after_clarification(
         self,
