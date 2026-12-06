@@ -44,12 +44,14 @@ export const retryNextStep = (): string => tr("等待本次调用返回");
 
 export const WORKFLOW_LABELS = localized<Record<string, string>>({
   product_blueprint: "产品蓝图",
+  deliberative_blueprint: "双阶段多维评审蓝图",
   full_sdlc_tdd: "全流程 TDD",
   repo_fast_patch: "快速补丁",
 });
 
 export const WORKFLOW_SELECT_LABELS = localized<Record<string, string>>({
   product_blueprint: "product_blueprint · 产品蓝图（仅规划，不写代码）",
+  deliberative_blueprint: "deliberative_blueprint · 双阶段多维评审蓝图（需求+方案对抗讨论）",
   full_sdlc_tdd: "full_sdlc_tdd · 全流程研发（含沙盒写代码 + 验收）",
   repo_fast_patch: "repo_fast_patch · 快速补丁（跳过架构直改代码）",
 });
@@ -57,6 +59,8 @@ export const WORKFLOW_SELECT_LABELS = localized<Record<string, string>>({
 export const WORKFLOW_SUMMARY = localized<Record<string, string>>({
   product_blueprint:
     "需求对齐 → 白盒架构 → Wave 0/1/2 任务拆解后结束；含 3 道人工关口，不写仓库代码。",
+  deliberative_blueprint:
+    "Stage 1 三视角评审需求 → Stage 2 多路线盲写与只读对抗挑刺 → 人定方向后再生成 DesignSpec 与任务计划，不写代码。",
   full_sdlc_tdd:
     "需求对齐 → 白盒架构 → 任务拆解 → 隔离沙盒并发写代码与冷启动验收；含 3 道人工关口。",
   repo_fast_patch: "跳过白盒架构，基于 GoalSpec 拆解后直接改代码并验收；人工关口全自动放行。",
@@ -67,6 +71,8 @@ export const NODE_LABELS = localized<Record<string, string>>({
   align: "需求对齐",
   critic: "多维评审",
   gate_spec: "需求确认",
+  deliberate_design: "方案多维推演",
+  gate_direction: "方向裁决",
   design: "白盒架构",
   validate_design: "架构校验",
   gate_design: "架构确认",

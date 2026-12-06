@@ -87,6 +87,8 @@ const NODE_PHASE_BY_ID = new Map<string, string>([
   ["align", "align"],
   ["critic", "align"],
   ["gate_spec", "align"],
+  ["deliberate_design", "design"],
+  ["gate_direction", "design"],
   ["design", "design"],
   ["validate_design", "design"],
   ["gate_design", "design"],

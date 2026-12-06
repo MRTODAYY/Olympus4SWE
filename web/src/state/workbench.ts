@@ -24,6 +24,8 @@ import type {
   CreateRunBody,
   CreateWorkspaceBody,
   DagNode,
+  DeliberationStageKind,
+  DissentDisposition,
   GoalSpec,
   KeyOutputItem,
   PantheonGod,
@@ -1526,6 +1528,84 @@ export class Workbench {
         : remaining.length
         ? tr("已保存澄清进度，仍可继续回答剩余阻断项")
         : tr("已提交澄清并生成新的 GoalSpec 版本"),
+    );
+  }
+
+  async askAndRepair(
+    stage: DeliberationStageKind,
+    targetId: string | null,
+    message: string,
+  ): Promise<void> {
+    const cleaned = message.trim();
+    if (!cleaned) {
+      this.toast(tr("请输入追问或修订约束内容"));
+      return;
+    }
+    await this.sendCommand(
+      { action: "ask_and_repair", stage, target_id: targetId, message: cleaned },
+      stage === "align_deliberation"
+        ? tr("已完成 Stage 1 局部修订并更新 GoalSpec")
+        : stage === "design_deliberation"
+          ? tr("已完成候选路线局部修订与复核")
+          : tr("已完成 DesignSpec 局部定向修补"),
+    );
+  }
+
+  async disposeDissent(
+    items: {
+      note_id?: string | null;
+      challenge_id?: string | null;
+      disposition: DissentDisposition;
+      reason?: string;
+    }[],
+  ): Promise<void> {
+    if (!items.length) return;
+    const single = items.length === 1 ? items[0] : null;
+    const body: CommandBody = single
+      ? {
+          action: "dispose_dissent",
+          note_id: single.note_id ?? null,
+          challenge_id: single.challenge_id ?? null,
+          disposition: single.disposition,
+          reason: (single.reason || "").trim(),
+        }
+      : {
+          action: "dispose_dissent",
+          dispositions: items.map((item) => ({
+            challenge_id: String(item.challenge_id || item.note_id || ""),
+            disposition: item.disposition,
+            reason: (item.reason || "").trim(),
+          })),
+        };
+    await this.sendCommand(body, tr("已记录少数意见处置结果"));
+  }
+
+  async addDeliberationOption(constraintDescription: string): Promise<void> {
+    const cleaned = constraintDescription.trim();
+    if (!cleaned) {
+      this.toast(tr("请输入新增候选路线的约束描述"));
+      return;
+    }
+    await this.sendCommand(
+      { action: "add_option", constraint_description: cleaned },
+      tr("已追加新候选路线并完成只读挑刺"),
+    );
+  }
+
+  async selectDirection(
+    selectedOptionId: string,
+    absorbedPoints: string[] = [],
+    instructions = "",
+  ): Promise<void> {
+    await this.sendCommand(
+      {
+        action: "select_direction",
+        selected_option_id: selectedOptionId,
+        absorbed_points: absorbedPoints,
+        instructions: instructions.trim(),
+        auto_advance: true,
+      },
+      tr("已选定架构方向 {optionId}，推进生成 DesignSpec", { optionId: selectedOptionId }),
     );
   }
 
