@@ -121,6 +121,11 @@ export function ClarifyPanel({
   const generation = generationOverride ?? state?.clarifyGeneration ?? 0;
   const { pending, submittedNotes, showForm, showNotes, showPanel } =
     clarifyPanelVisibility(projection);
+  const stage1OwnsChoices =
+    projectionOverride === undefined &&
+    Boolean((projection?.deliberation?.stage1?.choices || []).length) &&
+    !projection?.deliberation?.stage2;
+  const effectiveShowPanel = showPanel && !stage1OwnsChoices;
   // Answers in progress survive live updates until the question set itself changes.
   const signature = projection
     ? `${projection.run_id}:${generation}:${pending.map((amb) => `${amb.id}:${amb.question || ""}`).join("|")}`
@@ -139,7 +144,7 @@ export function ClarifyPanel({
     }
   };
   return (
-    <section className="clarify-panel" id="clarify-panel" hidden={!showPanel} aria-labelledby="clarify-title">
+    <section className="clarify-panel" id="clarify-panel" hidden={!effectiveShowPanel} aria-labelledby="clarify-title">
       <div className="card-head">
         <h2 className="card-title" id="clarify-title">
           {showForm ? t("待澄清问题") : t("已提交补充说明")}

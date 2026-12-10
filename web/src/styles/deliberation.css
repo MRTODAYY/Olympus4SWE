@@ -47,3 +47,47 @@
 }
 .delib-attr-verb { color: var(--text-secondary); font-weight: var(--font-weight-medium); }
 .delib-attr-target { color: var(--text-ink); font-weight: var(--font-weight-medium); }
+.delib-role-product { border-left-color: var(--live); }
+.delib-role-engineering { border-left-color: var(--warn); }
+.delib-role-qa { border-left-color: var(--ok); }
+
+.delib-clause-trace {
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-sunk);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.delib-clause-trace > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  cursor: pointer;
+  color: var(--accent-fg);
+}
+
+.delib-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-sunk);
+  border: 1px solid var(--rule-hard);
+  border-radius: var(--radius);
+}
+
+.delib-details {
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-paper);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+.delib-details > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-secondary);
+}
