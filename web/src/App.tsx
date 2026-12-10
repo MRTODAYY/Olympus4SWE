@@ -4,6 +4,7 @@ import { useBoardStream } from "./api/useBoardStream";
 import { useRunStream } from "./api/useRunStream";
 import { HitlDialog, NewRunDialog, Toast } from "./components/Dialogs";
 import { EventBrowser } from "./components/EventBrowser";
+import { DeliberationPanel } from "./components/DeliberationPanel";
 import { HitlBanner } from "./components/HitlBanner";
 import { InspectorDock } from "./components/InspectorDock";
 import { ClarifyPanel, IntentCard } from "./components/IntentClarify";
@@ -142,6 +143,7 @@ export function App({ workbench }: { workbench: Workbench }) {
               <HitlBanner workbench={workbench} state={state} />
               <IntentCard state={state} />
               <ClarifyPanel workbench={workbench} state={state} />
+              <DeliberationPanel workbench={workbench} state={state} />
             </div>
             <TopologyView workbench={workbench} state={state} />
             <DesignView state={state} workbench={workbench} />

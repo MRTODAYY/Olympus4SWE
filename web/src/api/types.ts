@@ -31,6 +31,20 @@ export type DesignSpec = Schemas["DesignSpec"];
 export type TaskPlan = Schemas["TaskPlan"];
 export type AmbiguityItem = Schemas["AmbiguityItem"];
 export type ClarificationNoteView = Schemas["ClarificationNoteView"];
+export type CritiqueNote = Schemas["CritiqueNote"];
+export type CodeConflictItem = Schemas["CodeConflictItem"];
+export type DeliberationChoice = Schemas["DeliberationChoice"];
+export type DeliberationStage1View = Schemas["DeliberationStage1View"];
+export type DeliberationOptionView = Schemas["DeliberationOptionView"];
+export type DeliberationChallengeView = Schemas["DeliberationChallengeView"];
+export type DeliberationRoundView = Schemas["DeliberationRoundView"];
+export type DeliberationInterjectionView = Schemas["DeliberationInterjectionView"];
+export type DeliberationStage2View = Schemas["DeliberationStage2View"];
+export type DeliberationView = Schemas["DeliberationView"];
+export type RepoContextBrief = Schemas["RepoContextBrief"];
+export type DivergencePoint = Schemas["DivergencePoint"];
+export type DissentDisposition = "adopt" | "accept_risk" | "defer_out_of_scope";
+export type DeliberationStageKind = "align_deliberation" | "design_deliberation" | "design_spec";
 export type ApprovalReview = Schemas["ApprovalReview"];
 export type ReviewSection = Schemas["ReviewSection"];
 export type ReviewEntry = Schemas["ReviewEntry"];
@@ -82,7 +96,11 @@ export type CommandBody =
   | Loose<Schemas["RetryWorkflowCommand"], Defaults>
   | Loose<Schemas["PromoteToExecuteCommand"], Defaults>
   | Loose<Schemas["RequestRevisionCommand"], Defaults>
-  | Loose<Schemas["ReopenRunCommand"], Defaults>;
+  | Loose<Schemas["ReopenRunCommand"], Defaults>
+  | Loose<Schemas["AskAndRepairCommand"], Defaults | "stage">
+  | Loose<Schemas["DisposeDissentCommand"], Defaults | "reason">
+  | Loose<Schemas["SelectDirectionCommand"], Defaults | "instructions">
+  | Loose<Schemas["AddOptionCommand"], Defaults>;
 
 export type ApprovalAction = "approve_spec" | "approve_design" | "approve_plan";
 

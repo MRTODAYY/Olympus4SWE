@@ -56,12 +56,15 @@ export const WORKFLOW_LABELS = localized<Record<string, string>>({
 });
 
 export const WORKFLOW_SELECT_LABELS = localized<Record<string, string>>({
+  deliberative_blueprint: "deliberative_blueprint · 多方论证蓝图（双阶段盲议 + 人工选型）",
   product_blueprint: "product_blueprint · 产品蓝图（仅规划，不写代码）",
   full_sdlc_tdd: "full_sdlc_tdd · 全流程研发（含沙盒写代码 + 验收）",
   repo_fast_patch: "repo_fast_patch · 快速补丁（跳过架构直改代码）",
 });
 
 export const WORKFLOW_SUMMARY = localized<Record<string, string>>({
+  deliberative_blueprint:
+    "阶段一三视角评审需求，阶段二只读盲写 2–3 条架构路线、挑刺修正并由人拍板，再展开 DesignSpec 与计划。",
   product_blueprint:
     "需求对齐 → 白盒架构 → Wave 0/1/2 任务拆解后结束；含 3 道人工关口，不写仓库代码。",
   full_sdlc_tdd:

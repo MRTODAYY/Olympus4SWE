@@ -5,6 +5,7 @@ import "./styles/rail.css";
 import "./styles/buttons.css";
 import "./styles/stage.css";
 import "./styles/hitl.css";
+import "./styles/deliberation.css";
 import "./styles/views.css";
 import "./styles/cards.css";
 import "./styles/topology.css";
