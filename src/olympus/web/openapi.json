@@ -1188,6 +1188,46 @@
         "title": "ConflictResponse",
         "type": "object"
       },
+      "ConsensusPoint": {
+        "additionalProperties": false,
+        "description": "One requirement rule automatically converged after the 1-round bounded rebuttal.",
+        "properties": {
+          "agreed_rule": {
+            "minLength": 1,
+            "title": "Agreed Rule",
+            "type": "string"
+          },
+          "consensus_id": {
+            "minLength": 1,
+            "title": "Consensus Id",
+            "type": "string"
+          },
+          "converged_from": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Converged From",
+            "type": "array"
+          },
+          "rationale": {
+            "default": "",
+            "title": "Rationale",
+            "type": "string"
+          },
+          "topic": {
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "consensus_id",
+          "topic",
+          "agreed_rule"
+        ],
+        "title": "ConsensusPoint",
+        "type": "object"
+      },
       "CreateRunRequest": {
         "additionalProperties": false,
         "properties": {
@@ -2390,6 +2430,26 @@
       "DeliberationStage1View": {
         "additionalProperties": false,
         "properties": {
+          "adaptive_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "full_deliberation",
+                  "fast_track"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adaptive Mode"
+          },
+          "adaptive_reason": {
+            "default": "",
+            "title": "Adaptive Reason",
+            "type": "string"
+          },
           "blocking_notes": {
             "items": {
               "$ref": "#/components/schemas/CritiqueNote"
@@ -2409,6 +2469,13 @@
               "$ref": "#/components/schemas/CodeConflictItem"
             },
             "title": "Code Conflicts",
+            "type": "array"
+          },
+          "consensus_points": {
+            "items": {
+              "$ref": "#/components/schemas/ConsensusPoint"
+            },
+            "title": "Consensus Points",
             "type": "array"
           },
           "interjections": {
@@ -2434,6 +2501,13 @@
             ],
             "title": "Phase",
             "type": "string"
+          },
+          "rebuttal_exchanges": {
+            "items": {
+              "$ref": "#/components/schemas/RebuttalExchange"
+            },
+            "title": "Rebuttal Exchanges",
+            "type": "array"
           },
           "requirement_brief": {
             "default": "",
@@ -2463,6 +2537,20 @@
                 "type": "null"
               }
             ]
+          },
+          "reverify_results": {
+            "items": {
+              "$ref": "#/components/schemas/ReverifyItem"
+            },
+            "title": "Reverify Results",
+            "type": "array"
+          },
+          "spec_change_summary": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Spec Change Summary",
+            "type": "array"
           },
           "suppressed_duplicates": {
             "default": 0,
@@ -4927,6 +5015,55 @@
         "title": "ReassignHumanCommand",
         "type": "object"
       },
+      "RebuttalExchange": {
+        "additionalProperties": false,
+        "description": "One bounded cross-examination turn between two Stage 1 requirement roles.",
+        "properties": {
+          "challenger_option_id": {
+            "minLength": 1,
+            "title": "Challenger Option Id",
+            "type": "string"
+          },
+          "critique": {
+            "minLength": 1,
+            "title": "Critique",
+            "type": "string"
+          },
+          "outcome": {
+            "default": "irreducible_tradeoff",
+            "enum": [
+              "converged",
+              "irreducible_tradeoff"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "response": {
+            "minLength": 1,
+            "title": "Response",
+            "type": "string"
+          },
+          "target_option_id": {
+            "minLength": 1,
+            "title": "Target Option Id",
+            "type": "string"
+          },
+          "topic": {
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic",
+          "challenger_option_id",
+          "target_option_id",
+          "critique",
+          "response"
+        ],
+        "title": "RebuttalExchange",
+        "type": "object"
+      },
       "ReceiptArtifacts": {
         "additionalProperties": false,
         "properties": {
@@ -5790,6 +5927,48 @@
           "action"
         ],
         "title": "RetryWorkflowCommand",
+        "type": "object"
+      },
+      "ReverifyItem": {
+        "additionalProperties": false,
+        "description": "Closed-loop targeted re-check verdict after adopted critiques are resynthesized.",
+        "properties": {
+          "affected_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affected Refs",
+            "type": "array"
+          },
+          "explanation": {
+            "minLength": 1,
+            "title": "Explanation",
+            "type": "string"
+          },
+          "note_id": {
+            "minLength": 1,
+            "title": "Note Id",
+            "type": "string"
+          },
+          "perspective": {
+            "$ref": "#/components/schemas/CritiquePerspective"
+          },
+          "verdict": {
+            "enum": [
+              "resolved",
+              "still_open"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note_id",
+          "perspective",
+          "verdict",
+          "explanation"
+        ],
+        "title": "ReverifyItem",
         "type": "object"
       },
       "ReviewAxis": {

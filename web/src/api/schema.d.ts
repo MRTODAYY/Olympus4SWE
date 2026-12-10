@@ -792,6 +792,25 @@ export interface components {
             ok: false;
             projection?: components["schemas"]["RunProjection"] | null;
         };
+        /**
+         * ConsensusPoint
+         * @description One requirement rule automatically converged after the 1-round bounded rebuttal.
+         */
+        ConsensusPoint: {
+            /** Agreed Rule */
+            agreed_rule: string;
+            /** Consensus Id */
+            consensus_id: string;
+            /** Converged From */
+            converged_from?: string[];
+            /**
+             * Rationale
+             * @default
+             */
+            rationale: string;
+            /** Topic */
+            topic: string;
+        };
         /** CreateRunRequest */
         CreateRunRequest: {
             /**
@@ -1189,12 +1208,21 @@ export interface components {
         };
         /** DeliberationStage1View */
         DeliberationStage1View: {
+            /** Adaptive Mode */
+            adaptive_mode?: ("full_deliberation" | "fast_track") | null;
+            /**
+             * Adaptive Reason
+             * @default
+             */
+            adaptive_reason: string;
             /** Blocking Notes */
             blocking_notes?: components["schemas"]["CritiqueNote"][];
             /** Choices */
             choices?: components["schemas"]["DeliberationChoice"][];
             /** Code Conflicts */
             code_conflicts?: components["schemas"]["CodeConflictItem"][];
+            /** Consensus Points */
+            consensus_points?: components["schemas"]["ConsensusPoint"][];
             /** Interjections */
             interjections?: components["schemas"]["DeliberationInterjectionView"][];
             /** Merged Notes */
@@ -1205,6 +1233,8 @@ export interface components {
              * @enum {string}
              */
             phase: "legacy" | "proposal_selection" | "selected_critique";
+            /** Rebuttal Exchanges */
+            rebuttal_exchanges?: components["schemas"]["RebuttalExchange"][];
             /**
              * Requirement Brief
              * @default
@@ -1215,6 +1245,10 @@ export interface components {
             /** Requirement Options */
             requirement_options?: components["schemas"]["RequirementOption"][];
             requirement_selection?: components["schemas"]["RequirementSelection"] | null;
+            /** Reverify Results */
+            reverify_results?: components["schemas"]["ReverifyItem"][];
+            /** Spec Change Summary */
+            spec_change_summary?: string[];
             /**
              * Suppressed Duplicates
              * @default 0
@@ -2105,6 +2139,28 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /**
+         * RebuttalExchange
+         * @description One bounded cross-examination turn between two Stage 1 requirement roles.
+         */
+        RebuttalExchange: {
+            /** Challenger Option Id */
+            challenger_option_id: string;
+            /** Critique */
+            critique: string;
+            /**
+             * Outcome
+             * @default irreducible_tradeoff
+             * @enum {string}
+             */
+            outcome: "converged" | "irreducible_tradeoff";
+            /** Response */
+            response: string;
+            /** Target Option Id */
+            target_option_id: string;
+            /** Topic */
+            topic: string;
+        };
         /** ReceiptArtifacts */
         ReceiptArtifacts: {
             /** Checks Passed */
@@ -2451,6 +2507,24 @@ export interface components {
             sync: boolean;
             /** Target Hash */
             target_hash?: string | null;
+        };
+        /**
+         * ReverifyItem
+         * @description Closed-loop targeted re-check verdict after adopted critiques are resynthesized.
+         */
+        ReverifyItem: {
+            /** Affected Refs */
+            affected_refs?: string[];
+            /** Explanation */
+            explanation: string;
+            /** Note Id */
+            note_id: string;
+            perspective: components["schemas"]["CritiquePerspective"];
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "resolved" | "still_open";
         };
         /**
          * ReviewAxis

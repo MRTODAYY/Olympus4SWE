@@ -15,17 +15,20 @@ from pydantic import Field
 from olympus.core.contracts import (
     AmbiguityItem,
     CodeConflictItem,
+    ConsensusPoint,
     CritiqueNote,
     CritiquePerspective,
     CritiqueSeverity,
     DeliberationChoice,
     DeliberationSummary,
     GoalSpec,
+    RebuttalExchange,
     RequirementDivergence,
     RequirementHighlight,
     RequirementOption,
     RequirementOptionAxis,
     RequirementSelection,
+    ReverifyItem,
     RunEvent,
     RunStatus,
     SpecStatus,
@@ -69,6 +72,104 @@ class CritiqueOutput(StrictModel):
 
 class RequirementDivergenceOutput(StrictModel):
     divergences: list[RequirementDivergence] = Field(default_factory=list)
+
+
+class RequirementRebuttalOutput(StrictModel):
+    rebuttal_exchanges: list[RebuttalExchange] = Field(default_factory=list)
+    consensus_points: list[ConsensusPoint] = Field(default_factory=list)
+    divergences: list[RequirementDivergence] = Field(default_factory=list)
+
+
+class ReverifyOutput(StrictModel):
+    results: list[ReverifyItem] = Field(default_factory=list)
+
+
+_REQ_REBUTTAL_SYSTEM_PROMPT = """You are facilitating ONE bounded Stage 1 Cross-Examination &
+Consensus Convergence Round across the candidate `RequirementOption` proposals.
+Rules:
+1. Run 2-4 crisp cross-examinations (`rebuttal_exchanges`) between options. Each ends in either:
+   - `outcome="converged"` -> record in `consensus_points` (baked automatically into fusion), OR
+   - `outcome="irreducible_tradeoff"` -> keep in `divergences` for human selection.
+2. Keep ONLY 2-4 truly irreducible value/scope tradeoffs in `divergences`.
+3. NEVER vote for an overall winning option. Mirror the exact natural language of the proposals.
+4. Output ONLY valid JSON matching `RequirementRebuttalOutput` with no extra keys."""
+
+_REVERIFY_SYSTEM_PROMPT = """You are performing closed-loop targeted re-verification of adopted
+Stage 1 blocking critique notes after `GoalSpec` resynthesis.
+For EACH adopted blocking note, return one `ReverifyItem` with `note_id`, `perspective`,
+`verdict` ("resolved" or "still_open"), a concise 1-sentence `explanation`, and `affected_refs`.
+Mark "still_open" ONLY if the reported gap genuinely remains unaddressed.
+Output ONLY valid JSON matching `ReverifyOutput` with no extra keys."""
+
+_BROAD_GOAL_RE = re.compile(
+    r"(小红书|抖音|微博|淘宝|京东|微信|知乎|美团|bilibili|b站|社区|电商|社交|平台|全栈|系统|"
+    r"服务|应用|产品|搭建|构建|从零|"
+    r"\b(?:clone|platform|social|marketplace|community|full[\s-]?stack|portal|suite|"
+    r"service|modular|application|system|catalog|architecture|product|build\s+a)\b)",
+    re.IGNORECASE,
+)
+
+
+def classify_requirement_complexity(raw_goal: str, spec: GoalSpec | None) -> tuple[str, str]:
+    """Deterministically route narrow low-uncertainty goals to fast_track vs full_deliberation."""
+    text = f"{raw_goal} {spec.goal if spec else ''}".strip()
+    req_count = len(spec.requirements) if spec is not None else 0
+    amb_count = len(spec.open_ambiguities) if spec is not None else 0
+    if (
+        spec is not None
+        and not _BROAD_GOAL_RE.search(text)
+        and 0 < req_count <= 2
+        and amb_count == 0
+        and len(raw_goal.strip()) <= 160
+    ):
+        return (
+            "fast_track",
+            f"需求范围清晰紧凑（仅 {req_count} 条核心需求且无开放歧义），"
+            "自适应跳过三路方案拉扯，直接进入三视角轻量排雷。",
+        )
+    return (
+        "full_deliberation",
+        "需求范围较宽或存在多条产品切法，自动启用完整三路盲写 + 1 轮交锋收敛流程。",
+    )
+
+
+def _summarize_spec_changes(before: GoalSpec, after: GoalSpec) -> list[str]:
+    """Return a concise human-readable diff summary between two GoalSpec versions."""
+    changes: list[str] = []
+    if before.goal.strip() != after.goal.strip():
+        changes.append(f"更新总目标描述（v{before.version} → v{after.version}）")
+    before_reqs = {r.id: r for r in before.requirements}
+    after_reqs = {r.id: r for r in after.requirements}
+    for rid, req in after_reqs.items():
+        prev = before_reqs.get(rid)
+        if prev is None:
+            changes.append(f"新增需求 {rid}：{req.description[:48]}")
+        elif prev.description != req.description or [a.outcome for a in prev.ears_criteria] != [
+            a.outcome for a in req.ears_criteria
+        ]:
+            changes.append(f"修订需求 {rid} 及其验收标准（共 {len(req.ears_criteria)} 条 AC）")
+    for rid in before_reqs:
+        if rid not in after_reqs:
+            changes.append(f"移出/合并旧需求 {rid}")
+    new_oos = [o for o in after.out_of_scope if o not in before.out_of_scope]
+    if new_oos:
+        changes.append(f"新增排除项 {len(new_oos)} 条：{new_oos[0][:36]}")
+    new_assump = [a for a in after.assumptions if a not in before.assumptions]
+    if new_assump:
+        changes.append(f"补充明确假设 {len(new_assump)} 条：{new_assump[0][:42]}")
+    return changes[:8]
+
+
+def _tier_critique_notes(
+    notes: Sequence[CritiqueNote], *, max_advisory_notes: int = 6
+) -> tuple[list[CritiqueNote], int]:
+    """Preserve 100% of unique BLOCKING findings; cap only non-blocking advisory WARNINGs."""
+    merged, dupes = merge_critique_notes(notes)
+    blocking = [n for n in merged if n.severity == CritiqueSeverity.BLOCKING]
+    advisory = [n for n in merged if n.severity != CritiqueSeverity.BLOCKING]
+    kept_advisory = advisory[:max_advisory_notes]
+    dropped_advisory = max(0, len(advisory) - len(kept_advisory))
+    return [*blocking, *kept_advisory], dupes + dropped_advisory
 
 
 _SOLUTION_FIRST_RE = re.compile(
@@ -1516,7 +1617,7 @@ class AlignStage:
         raw_notes = [note for _, out in outputs for note in out.notes]
         if not aggregate:
             return raw_notes, None
-        merged_notes, suppressed_notes = merge_critique_notes(raw_notes)
+        merged_notes, suppressed_notes = _tier_critique_notes(raw_notes)
         raw_choices: list[DeliberationChoice] = []
         used_choice_ids: set[str] = set()
         for _, out in outputs:
@@ -1778,6 +1879,53 @@ class AlignStage:
         )
         return list(out.divergences)
 
+    def _run_bounded_rebuttal_and_converge(
+        self,
+        *,
+        run_id: str,
+        raw_goal: str,
+        options: Sequence[RequirementOption],
+        max_steps: int = 6,
+    ) -> tuple[list[RebuttalExchange], list[ConsensusPoint], list[RequirementDivergence]]:
+        """1-round bounded rebuttal: converge baseline consensus, keep 2-4 true tradeoffs."""
+        if len(options) < 2:
+            return [], [], []
+        driver, driver_model = self._resolve_critique_driver(
+            run_id=run_id, perspective=CritiquePerspective.PRODUCT
+        )
+        schema_json = json.dumps(
+            RequirementRebuttalOutput.model_json_schema(), ensure_ascii=False
+        )
+        opts_json = json.dumps(
+            [opt.model_dump(mode="json") for opt in options], ensure_ascii=False, indent=2
+        )
+        user_prompt = (
+            f"Raw user goal:\n{raw_goal}\n\n"
+            f"Candidate RequirementOptions:\n{opts_json}\n\n"
+            f"Return RequirementRebuttalOutput JSON matching schema:\n{schema_json}"
+        )
+        try:
+            out = run_structured_turn(
+                driver=driver,
+                driver_model=driver_model,
+                store=self.store,
+                run_id=run_id,
+                workspace_root=self.workspace_root,
+                actor="align:req-rebuttal",
+                system_prompt=_REQ_REBUTTAL_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                model_cls=RequirementRebuttalOutput,
+                trace_path=self._trace_file(run_id, "align-req-rebuttal"),
+                max_steps=max_steps,
+                disable_tools=True,
+            )
+            return list(out.rebuttal_exchanges), list(out.consensus_points), list(out.divergences)
+        except Exception:  # noqa: BLE001 - graceful fallback for legacy comparator responders
+            divs = self._extract_requirement_divergences(
+                run_id=run_id, raw_goal=raw_goal, options=options, max_steps=max_steps
+            )
+            return [], [], divs
+
     def deliberate_requirement_options(
         self,
         *,
@@ -1787,8 +1935,9 @@ class AlignStage:
         axes: Sequence[RequirementOptionAxis] = DEFAULT_REQ_AXES,
         workspace_mode: str | None = None,
         max_steps: int = 8,
+        force_full: bool = False,
     ) -> DeliberationSummary:
-        """Stage 1 R0-R1: generate competing pure-requirements proposals BEFORE critique."""
+        """Stage 1 R0-R1.5: adaptive fast-track OR 3-way blind proposals + 1-round rebuttal."""
         if not axes:
             raise ValueError("axes must not be empty.")
         snap = self.store.get_run(run_id)
@@ -1805,6 +1954,47 @@ class AlignStage:
             constraints=effective_constraints,
             workspace_mode=workspace_mode,
         )
+        adaptive_mode, adaptive_reason = (
+            ("full_deliberation", "已显式启用完整三路需求盲写与交锋流程。")
+            if force_full
+            else classify_requirement_complexity(effective_goal, spec)
+        )
+        if adaptive_mode == "fast_track" and spec is not None:
+            self.store.append_event(
+                run_id=run_id,
+                stage="align_deliberation",
+                event_type="deliberation.round_started",
+                actor="align",
+                payload={
+                    "stage": "align_deliberation",
+                    "round_index": 0,
+                    "trigger": "adaptive_fast_track",
+                    "adaptive_mode": "fast_track",
+                    "adaptive_reason": adaptive_reason,
+                },
+            )
+            _raw_notes, critique_summary = self._collect_critique(
+                run_id=run_id, spec=spec, aggregate=True
+            )
+            assert critique_summary is not None
+            fused_spec = _fuse_deliberation_into_spec(spec, critique_summary)
+            fast_summary = critique_summary.model_copy(
+                update={
+                    "phase": "selected_critique",
+                    "adaptive_mode": "fast_track",
+                    "adaptive_reason": adaptive_reason,
+                    "requirement_brief": brief,
+                }
+            )
+            self.store.save_spec(
+                run_id,
+                fused_spec,
+                actor="align",
+                extra_events=[_round_completed_event(fast_summary)],
+            )
+            self._write_deliberation_artifact(run_id=run_id, summary=fast_summary)
+            return fast_summary
+
         self.store.append_event(
             run_id=run_id,
             stage="align_deliberation",
@@ -1814,6 +2004,8 @@ class AlignStage:
                 "stage": "align_deliberation",
                 "round_index": 0,
                 "trigger": "requirement_proposals",
+                "adaptive_mode": "full_deliberation",
+                "adaptive_reason": adaptive_reason,
             },
         )
 
@@ -1848,18 +2040,35 @@ class AlignStage:
                 },
             )
 
-        divergences = self._extract_requirement_divergences(
+        exchanges, consensus_points, divergences = self._run_bounded_rebuttal_and_converge(
             run_id=run_id,
             raw_goal=effective_goal,
             options=options,
             max_steps=max_steps,
         )
+        if exchanges or consensus_points:
+            self.store.append_event(
+                run_id=run_id,
+                stage="align_deliberation",
+                event_type="deliberation.rebuttal_completed",
+                actor="align:req-rebuttal",
+                payload={
+                    "stage": "align_deliberation",
+                    "exchange_count": len(exchanges),
+                    "consensus_count": len(consensus_points),
+                    "divergence_count": len(divergences),
+                },
+            )
         summary = DeliberationSummary(
             stage="align_deliberation",
             phase="proposal_selection",
+            adaptive_mode="full_deliberation",
+            adaptive_reason=adaptive_reason,
             requirement_brief=brief,
             requirement_options=options,
             requirement_divergences=divergences,
+            consensus_points=consensus_points,
+            rebuttal_exchanges=exchanges,
             requirement_selection=None,
         )
         self._write_deliberation_artifact(run_id=run_id, summary=summary)
@@ -1874,6 +2083,8 @@ class AlignStage:
                 "trigger": "requirement_proposals",
                 "phase": summary.phase,
                 "option_count": len(options),
+                "consensus_count": len(consensus_points),
+                "divergence_count": len(divergences),
             },
         )
         return summary
@@ -1917,13 +2128,15 @@ class AlignStage:
             max_steps=max_steps,
         )
         all_options = [*summary.requirement_options, new_opt]
-        divergences = self._extract_requirement_divergences(
+        exchanges, consensus_points, divergences = self._run_bounded_rebuttal_and_converge(
             run_id=run_id, raw_goal=raw_goal, options=all_options, max_steps=max_steps
         )
         updated = summary.model_copy(
             update={
                 "requirement_options": all_options,
                 "requirement_divergences": divergences,
+                "consensus_points": consensus_points,
+                "rebuttal_exchanges": exchanges,
             }
         )
         self._write_deliberation_artifact(run_id=run_id, summary=updated)
@@ -2007,11 +2220,18 @@ class AlignStage:
             if requires_risk_constraints
             else ""
         )
+        consensus_json = json.dumps(
+            [{"topic": cp.topic, "agreed_rule": cp.agreed_rule} for cp in summary.consensus_points],
+            ensure_ascii=False,
+            indent=2,
+        )
         absorbed_json = json.dumps(absorbed_payload, ensure_ascii=False, indent=2)
         user_prompt = (
             f"Raw user goal:\n{raw_goal}\n\n"
             f"Requirement Brief (R0):\n{summary.requirement_brief}\n\n"
             f"Selected Primary RequirementOption:\n{primary.model_dump_json(indent=2)}\n\n"
+            f"Auto-converged baseline consensus rules (preserve unless overridden):\n"
+            f"{consensus_json}\n\n"
             f"Absorbed peer highlights:\n{absorbed_json}\n\n"
             f"Additional absorbed points:\n{json.dumps(extra_points, ensure_ascii=False)}\n\n"
             f"Additional human instructions:\n{instructions.strip() or '(none)'}\n\n"
@@ -2098,9 +2318,13 @@ class AlignStage:
             final_summary = critique_summary.model_copy(
                 update={
                     "phase": "selected_critique",
+                    "adaptive_mode": summary.adaptive_mode,
+                    "adaptive_reason": summary.adaptive_reason,
                     "requirement_brief": summary.requirement_brief,
                     "requirement_options": list(summary.requirement_options),
                     "requirement_divergences": list(summary.requirement_divergences),
+                    "consensus_points": list(summary.consensus_points),
+                    "rebuttal_exchanges": list(summary.rebuttal_exchanges),
                     "requirement_selection": selection,
                 }
             )
@@ -2118,6 +2342,57 @@ class AlignStage:
         )
         self._write_deliberation_artifact(run_id=run_id, summary=final_summary)
         return synthesized, final_summary
+
+    def _reverify_adopted_notes(
+        self,
+        *,
+        run_id: str,
+        updated_spec: GoalSpec,
+        adopted_notes: Sequence[CritiqueNote],
+        max_steps: int = 4,
+    ) -> list[ReverifyItem]:
+        """Closed-loop targeted re-check: verify each adopted blocking note is resolved."""
+        if not adopted_notes:
+            return []
+        driver, driver_model = self._resolve_critique_driver(
+            run_id=run_id, perspective=CritiquePerspective.QA
+        )
+        schema_json = json.dumps(ReverifyOutput.model_json_schema(), ensure_ascii=False)
+        notes_payload = [
+            {
+                "note_id": n.id,
+                "perspective": n.perspective.value,
+                "summary": n.summary,
+                "resolution_note": n.resolution_note,
+                "evidence_refs": n.evidence_refs,
+            }
+            for n in adopted_notes
+        ]
+        user_prompt = (
+            f"Updated GoalSpec (v{updated_spec.version}):\n"
+            f"{updated_spec.model_dump_json(indent=2)}\n\n"
+            f"Adopted blocking critique notes to verify:\n"
+            f"{json.dumps(notes_payload, ensure_ascii=False, indent=2)}\n\n"
+            f"Return ReverifyOutput JSON matching schema:\n{schema_json}"
+        )
+        try:
+            out = run_structured_turn(
+                driver=driver,
+                driver_model=driver_model,
+                store=self.store,
+                run_id=run_id,
+                workspace_root=self.workspace_root,
+                actor="align:reverify",
+                system_prompt=_REVERIFY_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                model_cls=ReverifyOutput,
+                trace_path=self._trace_file(run_id, "align-reverify"),
+                max_steps=max_steps,
+                disable_tools=True,
+            )
+            return list(out.results)
+        except Exception:  # noqa: BLE001 - non-fatal fallback if provider cannot reverify
+            return []
 
     def resynthesize_after_clarification(
         self,
@@ -2301,25 +2576,112 @@ class AlignStage:
                 "GoalSpec resynthesis failed validation: " + "; ".join(exhausted_violations)
             )
         updated = lock_deterministic_fields(draft)
+        adopted_blocking = [
+            n
+            for n in current.minority_notes
+            if n.resolved
+            and n.severity == CritiqueSeverity.BLOCKING
+            and (n.resolution_note or "").strip().lower().startswith("[adopt]")
+        ]
+        existing_summary = self.load_deliberation_summary(run_id)
+        reverify_results: list[ReverifyItem] = []
+        if existing_summary is not None and adopted_blocking:
+            reverify_results = self._reverify_adopted_notes(
+                run_id=run_id, updated_spec=updated, adopted_notes=adopted_blocking
+            )
+            still_open = [item for item in reverify_results if item.verdict == "still_open"]
+            if still_open:
+                fix_hints = "\n".join(
+                    f"- [{item.note_id}] {item.explanation}" for item in still_open
+                )
+                repair_prompt = (
+                    f"{user_prompt}\n\n"
+                    f"Targeted re-verification found remaining gaps in the draft above:\n"
+                    f"{fix_hints}\n"
+                    f"Fix ONLY these remaining gaps cleanly in GoalSpec JSON."
+                )
+                try:
+                    repaired = run_structured_turn(
+                        driver=driver,
+                        driver_model=driver_model,
+                        store=self.store,
+                        run_id=run_id,
+                        workspace_root=self.workspace_root,
+                        actor="align:resynthesizer-repair",
+                        system_prompt=_ALIGN_RESYNTHESIZE_SYSTEM_PROMPT,
+                        user_prompt=repair_prompt,
+                        model_cls=GoalSpec,
+                        trace_path=self._trace_file(run_id, "align-resynthesizer-repair"),
+                        max_steps=max_steps,
+                        max_validation_retries=1,
+                        validator=validation_gate,
+                        on_validation_exhausted=lambda cand, _v: cand,
+                        disable_tools=True,
+                    )
+                    updated = lock_deterministic_fields(repaired)
+                    reverify_results = self._reverify_adopted_notes(
+                        run_id=run_id, updated_spec=updated, adopted_notes=adopted_blocking
+                    )
+                except Exception:  # noqa: BLE001 - keep already-validated draft on repair failure
+                    pass
+
+        spec_changes = _summarize_spec_changes(current, updated)
+        extra_events: list[tuple[str, str, dict[str, Any]]] = [
+            (
+                "align",
+                "spec.resynthesized",
+                {
+                    "spec_id": updated.spec_id,
+                    "version": updated.version,
+                    "spec_hash": updated.content_hash,
+                    "previous_spec_hash": current.content_hash,
+                    "had_extra_feedback": bool(extra_feedback.strip()),
+                    "consumed_note_ids": recorded_consumed_ids,
+                    "change_summary": spec_changes,
+                },
+            )
+        ]
+        if existing_summary is not None and (reverify_results or spec_changes):
+            refreshed_summary = existing_summary.model_copy(
+                update={
+                    "reverify_results": reverify_results,
+                    "spec_change_summary": spec_changes,
+                }
+            )
+            self._write_deliberation_artifact(run_id=run_id, summary=refreshed_summary)
+            if reverify_results:
+                extra_events.append(
+                    (
+                        "align_deliberation",
+                        "deliberation.reverified",
+                        {
+                            "stage": "align_deliberation",
+                            "spec_version": updated.version,
+                            "resolved_count": sum(
+                                1 for r in reverify_results if r.verdict == "resolved"
+                            ),
+                            "still_open_count": sum(
+                                1 for r in reverify_results if r.verdict == "still_open"
+                            ),
+                        },
+                    )
+                )
+        post_snap = self.store.get_run(run_id)
+        post_spec: GoalSpec | None = post_snap["spec"]
+        if (
+            post_snap["status"] in (RunStatus.PAUSED, RunStatus.CANCELLED)
+            or post_spec is None
+            or post_spec.content_hash != current.content_hash
+        ):
+            raise ConcurrencyConflictError(
+                f"Run {run_id} changed concurrently during re-verification"
+            )
         self.store.save_spec(
             run_id,
             updated,
             actor="align",
-            expected_revision=int(latest["state_revision"]),
-            extra_events=[
-                (
-                    "align",
-                    "spec.resynthesized",
-                    {
-                        "spec_id": updated.spec_id,
-                        "version": updated.version,
-                        "spec_hash": updated.content_hash,
-                        "previous_spec_hash": current.content_hash,
-                        "had_extra_feedback": bool(extra_feedback.strip()),
-                        "consumed_note_ids": recorded_consumed_ids,
-                    },
-                )
-            ],
+            expected_revision=int(post_snap["state_revision"]),
+            extra_events=extra_events,
         )
         return updated
 

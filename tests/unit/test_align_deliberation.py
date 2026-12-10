@@ -699,6 +699,10 @@ def test_stage1_requirement_option_leak_retry_and_exhausted_warning(tmp_path: Pa
 
     def responder(msgs: Sequence[pb.ChatMessage], _t: Sequence[pb.ToolSpec]) -> pb.LLMResponse:
         text = "\n".join(m.content for m in msgs)
+        if "RequirementRebuttalOutput" in text:
+            return pb.LLMResponse(
+                content='{"rebuttal_exchanges": [], "consensus_points": [], "divergences": []}'
+            )
         if "Requirements Comparator" in text:
             return pb.LLMResponse(content='{"divergences": []}')
         if "axis='mvp_lean'" in text:
@@ -730,3 +734,270 @@ def test_stage1_requirement_option_leak_retry_and_exhausted_warning(tmp_path: Pa
     assert len(warnings) == 1
     assert warnings[0].payload["option_id"] == "req-2"
     assert warnings[0].payload["violations"]
+
+
+def test_stage1_adaptive_complexity_routing_fast_track_vs_full(tmp_path: Path) -> None:
+    from olympus.stages.align import classify_requirement_complexity
+
+    small_spec = _seed().model_copy(update={"goal": "给详情页增加一个复制链接按钮"})
+    mode, reason = classify_requirement_complexity("给详情页增加一个复制链接按钮", small_spec)
+    assert mode == "fast_track"
+    assert "自适应" in reason
+
+    broad_mode, _ = classify_requirement_complexity("我要做小红书", small_spec)
+    assert broad_mode == "full_deliberation"
+
+    critique_roles: list[str] = []
+
+    def responder(msgs: Sequence[pb.ChatMessage], *_a: Any, **_kw: Any) -> pb.LLMResponse:
+        text = "\n".join(m.content for m in msgs)
+        assert "Requirements Strategist" not in text
+        if "CritiqueOutput" in text:
+            critique_roles.append(_role(msgs))
+            return pb.LLMResponse(content=_PAYLOADS[_role(msgs)])
+        raise AssertionError(f"Unexpected prompt: {text[:120]}")
+
+    store, rid, stage = _setup(tmp_path, responder=responder)
+    store.save_spec(rid, small_spec, actor="align")
+    summary = stage.deliberate_requirement_options(
+        run_id=rid, raw_goal="给详情页增加一个复制链接按钮"
+    )
+    assert summary.adaptive_mode == "fast_track"
+    assert summary.phase == "selected_critique"
+    assert summary.requirement_options == []
+    assert set(critique_roles) == {"product", "engineering", "qa"}
+
+
+def test_stage1_bounded_rebuttal_converges_consensus_and_weaves_into_synthesis(
+    tmp_path: Path,
+) -> None:
+    synth_prompts: list[str] = []
+
+    def _opt(oid: str, axis: str, title: str, hl_id: str) -> str:
+        return json.dumps(
+            {
+                "option_id": oid,
+                "axis": axis,
+                "title": title,
+                "positioning": f"{title} positioning",
+                "in_scope_journeys": ["Browse feed"],
+                "highlights": [
+                    {
+                        "highlight_id": hl_id,
+                        "option_id": oid,
+                        "category": "scope",
+                        "title": title,
+                        "detail": f"{title} detail",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    rebuttal_json = json.dumps(
+        {
+            "rebuttal_exchanges": [
+                {
+                    "topic": "游客写操作权限",
+                    "challenger_option_id": "req-3",
+                    "target_option_id": "req-1",
+                    "critique": "未登录用户执行写操作必须显式拦截",
+                    "response": "同意作为三方基线规则写入",
+                    "outcome": "converged",
+                },
+                {
+                    "topic": "互动能力范围",
+                    "challenger_option_id": "req-2",
+                    "target_option_id": "req-1",
+                    "critique": "首版是否包含收藏与个人主页",
+                    "response": "属核心取舍，保留交由人类拍板",
+                    "outcome": "irreducible_tradeoff",
+                },
+            ],
+            "consensus_points": [
+                {
+                    "consensus_id": "CON-1",
+                    "topic": "未登录写操作拦截",
+                    "agreed_rule": "所有写操作均要求已登录，未登录拒绝并提示登录。",
+                    "converged_from": ["req-1", "req-2", "req-3"],
+                }
+            ],
+            "divergences": [
+                {
+                    "divergence_id": "DIV-1",
+                    "dimension": "互动能力范围",
+                    "option_positions": {
+                        "req-1": "仅点赞+评论",
+                        "req-2": "点赞+收藏+评论+个人主页",
+                        "req-3": "点赞+收藏+幂等防重",
+                    },
+                    "why_it_matters": "直接影响首版交付面",
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+    def responder(msgs: Sequence[pb.ChatMessage], *_a: Any, **_kw: Any) -> pb.LLMResponse:
+        text = "\n".join(m.content for m in msgs)
+        if "Requirements Strategist" in text:
+            if "axis='mvp_lean'" in text:
+                return pb.LLMResponse(content=_opt("req-1", "mvp_lean", "最小闭环", "hl-1"))
+            if "axis='experience_complete'" in text:
+                return pb.LLMResponse(
+                    content=_opt("req-2", "experience_complete", "完整体验", "hl-2")
+                )
+            return pb.LLMResponse(content=_opt("req-3", "risk_nfr_first", "边界风控", "hl-3"))
+        if "RequirementRebuttalOutput" in text:
+            return pb.LLMResponse(content=rebuttal_json)
+        if "Requirements Synthesis Architect" in text:
+            synth_prompts.append(text)
+            return pb.LLMResponse(content=_seed().model_dump_json())
+        if "CritiqueOutput" in text:
+            return pb.LLMResponse(content=_PAYLOADS[_role(msgs)])
+        raise AssertionError(f"Unexpected prompt: {text[:120]}")
+
+    store, rid, stage = _setup(tmp_path, responder=responder)
+    summary = stage.deliberate_requirement_options(run_id=rid, raw_goal="做一个小红书")
+    assert summary.adaptive_mode == "full_deliberation"
+    assert [cp.consensus_id for cp in summary.consensus_points] == ["CON-1"]
+    assert len(summary.rebuttal_exchanges) == 2
+    assert len(summary.requirement_divergences) == 1
+    assert any(ev.event_type == "deliberation.rebuttal_completed" for ev in store.list_events(rid))
+
+    _spec, final_summary = stage.select_and_synthesize_requirements(
+        run_id=rid, selected_option_id="req-1"
+    )
+    assert "未登录写操作拦截" in synth_prompts[0]
+    assert len(final_summary.consensus_points) == 1
+
+
+def test_stage1_tiered_critique_preserves_all_unique_blockers_and_caps_warnings() -> None:
+    from olympus.stages.align import _tier_critique_notes
+
+    blockers = [
+        c.CritiqueNote(
+            id=f"B-{idx}",
+            perspective=c.CritiquePerspective.PRODUCT,
+            severity=c.CritiqueSeverity.BLOCKING,
+            summary=topic,
+            evidence_refs=[f"REQ-{idx}"],
+        )
+        for idx, topic in enumerate(
+            (
+                "游客点赞后登录回跳路径与注册落地页规则冲突。",
+                "发布笔记缺少草稿保存失败时的用户提示与恢复口径。",
+                "并发重复点赞与取消点赞的最终计数一致性边界未明确。",
+                "多图上传单张超限或部分失败时缺少原子回滚语义。",
+                "评论字数超过上限及纯空白字符提交的错误反馈不可验证。",
+            ),
+            start=1,
+        )
+    ]
+    warnings = [
+        c.CritiqueNote(
+            id=f"W-{idx}",
+            perspective=c.CritiquePerspective.QA,
+            severity=c.CritiqueSeverity.WARNING,
+            summary=topic,
+            evidence_refs=[f"REQ-{10 + idx}"],
+        )
+        for idx, topic in enumerate(
+            (
+                "首页瀑布流卡片标题超长截断省略号展示规范。",
+                "笔记详情页发布时间相对格式与绝对时间切换提示。",
+                "个人主页空状态插画文案与引导创建入口清晰度。",
+                "话题标签聚合页顶部热门排序与总数统计口径说明。",
+                "头像上传失败重试按钮文案与弱网加载骨架屏体验。",
+                "退出登录二次确认弹窗说明与返回首页过渡提示。",
+            )
+        )
+    ]
+    notes, _dropped = _tier_critique_notes([*blockers, *warnings], max_advisory_notes=4)
+    assert [n.id for n in notes if n.severity == c.CritiqueSeverity.BLOCKING] == [
+        "B-1",
+        "B-2",
+        "B-3",
+        "B-4",
+        "B-5",
+    ]
+    assert sum(1 for n in notes if n.severity == c.CritiqueSeverity.WARNING) == 4
+
+
+def test_stage1_resynthesis_closed_loop_reverify_and_auto_repair(tmp_path: Path) -> None:
+    reverify_calls = {"n": 0}
+    repair_calls = {"n": 0}
+    adopted_note = c.CritiqueNote(
+        id="N-SCOPE-1",
+        perspective=c.CritiquePerspective.PRODUCT,
+        severity=c.CritiqueSeverity.BLOCKING,
+        summary="登录拦截后未定义注册成功回跳原页行为。",
+        evidence_refs=["REQ-1"],
+        resolved=True,
+        resolution_note="[adopt] 补齐登录与注册回跳条款",
+    )
+    seed = _seed().model_copy(update={"goal": "图文社区 MVP v1", "minority_notes": [adopted_note]})
+
+    def responder(msgs: Sequence[pb.ChatMessage], *_a: Any, **_kw: Any) -> pb.LLMResponse:
+        text = "\n".join(m.content for m in msgs)
+        if "ReverifyOutput" in text:
+            reverify_calls["n"] += 1
+            verdict = "still_open" if reverify_calls["n"] == 1 else "resolved"
+            return pb.LLMResponse(
+                content=json.dumps(
+                    {
+                        "results": [
+                            {
+                                "note_id": "N-SCOPE-1",
+                                "perspective": "product",
+                                "verdict": verdict,
+                                "explanation": (
+                                    "注册回跳尚未补齐"
+                                    if verdict == "still_open"
+                                    else "已补齐注册后回跳原页条款"
+                                ),
+                                "affected_refs": ["REQ-1"],
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        if "Targeted re-verification found remaining gaps" in text:
+            repair_calls["n"] += 1
+            return pb.LLMResponse(
+                content=seed.model_copy(
+                    update={
+                        "goal": "图文社区 MVP（登录与注册后均回跳原页继续操作）",
+                        "constraints": ["补齐登录与注册回跳条款"],
+                    }
+                ).model_dump_json()
+            )
+        first_draft = seed.model_copy(
+            update={
+                "goal": "图文社区 MVP（仅补登录回跳）",
+                "constraints": ["补齐登录与注册回跳条款"],
+            }
+        )
+        return pb.LLMResponse(content=first_draft.model_dump_json())
+
+    store, rid, stage = _setup(tmp_path, responder=responder)
+    store.save_spec(rid, seed, actor="align")
+    (tmp_path / "runs" / rid).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "runs" / rid / "deliberation-align.json").write_text(
+        c.DeliberationSummary(
+            stage="align_deliberation",
+            phase="selected_critique",
+            merged_notes=[adopted_note],
+            blocking_notes=[adopted_note],
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
+    updated = stage.resynthesize_after_clarification(run_id=rid)
+    assert reverify_calls["n"] == 2
+    assert repair_calls["n"] == 1
+    assert "注册后均回跳原页" in updated.goal
+    persisted = stage.load_deliberation_summary(rid)
+    assert persisted is not None and persisted.reverify_results[0].verdict == "resolved"
+    assert persisted.spec_change_summary
+    assert any(ev.event_type == "deliberation.reverified" for ev in store.list_events(rid))

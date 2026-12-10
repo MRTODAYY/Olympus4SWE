@@ -22,6 +22,7 @@ from pydantic import (
 from olympus.core.contracts import (
     AcceptanceCheck,
     CodeConflictItem,
+    ConsensusPoint,
     CritiqueNote,
     DeliberationChoice,
     DesignSpec,
@@ -32,10 +33,12 @@ from olympus.core.contracts import (
     GoalSpec,
     OptionRevision,
     ProviderTimeoutRetry,
+    RebuttalExchange,
     RepoContextBrief,
     RequirementDivergence,
     RequirementOption,
     RequirementSelection,
+    ReverifyItem,
     ReviewVerdict,
     RunEvent,
     TaskPlan,
@@ -1015,10 +1018,16 @@ class DeliberationInterjectionView(StrictModel):
 
 class DeliberationStage1View(StrictModel):
     phase: Literal["legacy", "proposal_selection", "selected_critique"] = "legacy"
+    adaptive_mode: Literal["full_deliberation", "fast_track"] | None = None
+    adaptive_reason: str = ""
     requirement_brief: str = ""
     requirement_options: list[RequirementOption] = Field(default_factory=list)
     requirement_divergences: list[RequirementDivergence] = Field(default_factory=list)
+    consensus_points: list[ConsensusPoint] = Field(default_factory=list)
+    rebuttal_exchanges: list[RebuttalExchange] = Field(default_factory=list)
     requirement_selection: RequirementSelection | None = None
+    reverify_results: list[ReverifyItem] = Field(default_factory=list)
+    spec_change_summary: list[str] = Field(default_factory=list)
     choices: list[DeliberationChoice] = Field(default_factory=list)
     code_conflicts: list[CodeConflictItem] = Field(default_factory=list)
     blocking_notes: list[CritiqueNote] = Field(default_factory=list)

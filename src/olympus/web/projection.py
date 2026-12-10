@@ -1492,16 +1492,24 @@ def _build_stage1_deliberation(
         ]
         return {
             "phase": synced.phase,
+            "adaptive_mode": synced.adaptive_mode,
+            "adaptive_reason": synced.adaptive_reason,
             "requirement_brief": synced.requirement_brief,
             "requirement_options": [o.model_dump(mode="json") for o in synced.requirement_options],
             "requirement_divergences": [
                 d.model_dump(mode="json") for d in synced.requirement_divergences
+            ],
+            "consensus_points": [cp.model_dump(mode="json") for cp in synced.consensus_points],
+            "rebuttal_exchanges": [
+                ex.model_dump(mode="json") for ex in synced.rebuttal_exchanges
             ],
             "requirement_selection": (
                 synced.requirement_selection.model_dump(mode="json")
                 if synced.requirement_selection is not None
                 else None
             ),
+            "reverify_results": [rv.model_dump(mode="json") for rv in synced.reverify_results],
+            "spec_change_summary": list(synced.spec_change_summary),
             "choices": [c.model_dump(mode="json") for c in synced.choices],
             "code_conflicts": [c.model_dump(mode="json") for c in synced.code_conflicts],
             "blocking_notes": [n.model_dump(mode="json") for n in synced.blocking_notes],
@@ -1514,10 +1522,16 @@ def _build_stage1_deliberation(
     blocking = [n for n in notes if n.severity == CritiqueSeverity.BLOCKING]
     return {
         "phase": "legacy",
+        "adaptive_mode": None,
+        "adaptive_reason": "",
         "requirement_brief": "",
         "requirement_options": [],
         "requirement_divergences": [],
+        "consensus_points": [],
+        "rebuttal_exchanges": [],
         "requirement_selection": None,
+        "reverify_results": [],
+        "spec_change_summary": [],
         "choices": [],
         "code_conflicts": [],
         "blocking_notes": [n.model_dump(mode="json") for n in blocking],
