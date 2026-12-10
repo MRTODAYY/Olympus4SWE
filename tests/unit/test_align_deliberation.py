@@ -668,3 +668,74 @@ def test_deliberate_requirement_options_and_add_custom_option(tmp_path: Path) ->
         stage.deliberate_requirement_options(run_id=rid, axes=())
     with pytest.raises(ValueError, match="constraint_description"):
         stage.add_requirement_option(run_id=rid, constraint_description="   ")
+
+    # Once a requirement option has been selected, appending another option must fail cleanly.
+    selected_summary = updated.model_copy(
+        update={
+            "phase": "selected_critique",
+            "requirement_selection": c.RequirementSelection(selected_option_id="req-1"),
+        }
+    )
+    (tmp_path / "runs" / rid / "deliberation-align.json").write_text(
+        selected_summary.model_dump_json(), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="proposal_selection"):
+        stage.add_requirement_option(run_id=rid, constraint_description="Late option")
+
+
+def test_stage1_requirement_option_leak_retry_and_exhausted_warning(tmp_path: Path) -> None:
+    calls = {"mvp": 0, "ux": 0}
+
+    def _opt(oid: str, axis: str, positioning: str) -> str:
+        return json.dumps(
+            {
+                "option_id": oid,
+                "axis": axis,
+                "title": f"{axis} title",
+                "positioning": positioning,
+                "in_scope_journeys": ["Browse public notes feed"],
+                "highlights": [
+                    {
+                        "highlight_id": f"hl-{oid}",
+                        "option_id": oid,
+                        "category": "scope",
+                        "title": "Highlight",
+                        "detail": "Pure requirement detail",
+                    }
+                ],
+            }
+        )
+
+    def responder(msgs: Sequence[pb.ChatMessage], _t: Sequence[pb.ToolSpec]) -> pb.LLMResponse:
+        text = "\n".join(m.content for m in msgs)
+        if "Requirements Comparator" in text:
+            return pb.LLMResponse(content='{"divergences": []}')
+        if "axis='mvp_lean'" in text:
+            calls["mvp"] += 1
+            if calls["mvp"] == 1:
+                return pb.LLMResponse(
+                    content=_opt("req-1", "mvp_lean", "Implement in src/app.py with CREATE TABLE x")
+                )
+            return pb.LLMResponse(
+                content=_opt("req-1", "mvp_lean", "Pure product scope without implementation leaks")
+            )
+        calls["ux"] += 1
+        return pb.LLMResponse(
+            content=_opt("req-2", "experience_complete", "Keep leaking server/main.py across retry")
+        )
+
+    store, rid, stage = _setup(tmp_path, responder=responder)
+    summary = stage.deliberate_requirement_options(
+        run_id=rid,
+        raw_goal="Build a note community",
+        axes=("mvp_lean", "experience_complete"),
+    )
+    assert calls["mvp"] == 2
+    assert calls["ux"] == 2
+    assert len(summary.requirement_options) == 2
+    warnings = [
+        ev for ev in store.list_events(rid) if ev.event_type == "deliberation.validation_warning"
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].payload["option_id"] == "req-2"
+    assert warnings[0].payload["violations"]

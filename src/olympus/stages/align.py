@@ -1617,6 +1617,23 @@ class AlignStage:
                 }
             )
 
+        def record_leak_exhausted(
+            candidate: RequirementOption, violations: list[str]
+        ) -> RequirementOption:
+            self.store.append_event(
+                run_id=run_id,
+                stage="align_deliberation",
+                event_type="deliberation.validation_warning",
+                actor=f"align:req-proposer:{axis}",
+                payload={
+                    "stage": "align_deliberation",
+                    "option_id": assigned_id,
+                    "axis": axis,
+                    "violations": list(violations),
+                },
+            )
+            return candidate
+
         return run_structured_turn(
             driver=driver,
             driver_model=driver_model,
@@ -1637,7 +1654,7 @@ class AlignStage:
             ),
             transform=normalize,
             validator=detect_requirement_implementation_leaks,
-            on_validation_exhausted=lambda candidate, _v: candidate,
+            on_validation_exhausted=record_leak_exhausted,
             disable_tools=True,
         )
 
@@ -1796,6 +1813,11 @@ class AlignStage:
         summary = self.load_deliberation_summary(run_id)
         if summary is None:
             raise ValueError(f"Run {run_id} has no Stage 1 requirement deliberation state.")
+        if summary.phase != "proposal_selection" or summary.requirement_selection is not None:
+            raise ValueError(
+                f"Run {run_id} is no longer in Stage 1 proposal_selection phase "
+                f"(current phase={summary.phase!r})."
+            )
         snap = self.store.get_run(run_id)
         spec: GoalSpec | None = snap["spec"]
         raw_goal = (spec.goal if spec else "") or str(snap.get("title") or "")
