@@ -360,12 +360,12 @@ def test_stage1_critique_rejects_out_of_bounds_line_number(tmp_path: Path) -> No
     )
 
 
-def test_stage1_deliberation_caps_notes_and_routes_blocked_align_through_critic(
+def test_stage1_deliberation_caps_notes_and_pauses_blocked_align_at_gate_spec(
     tmp_path: Path,
 ) -> None:
     wf = gl.load_workflow("deliberative_blueprint")
     align_router = next(r for r in wf.routers if r.at == "align")
-    assert align_router.rules["blocked"] == "critic"
+    assert align_router.rules["blocked"] == "gate_spec"
 
     prod_attempts = 0
 
@@ -456,23 +456,14 @@ def test_stage1_deliberation_degrades_gracefully_and_preserves_gate_spec(tmp_pat
 
     store = RunStore(tmp_path / "olympus.db")
     rid = store.create_run(title="degrade-test", workflow_name="deliberative_blueprint")
-    wf = gl.load_workflow("deliberative_blueprint")
-    graph = gl.build_graph(wf)
-    runtime = gl.WorkflowRuntime(
+    store.save_spec(rid, blocked_spec, actor="align")
+    stage = AlignStage(
         store=store,
         provider=pb.MockLLMProvider(responder=responder),
         workspace_root=tmp_path,
-        artifacts_root=tmp_path / "runs",
+        trace_dir=tmp_path / "runs",
     )
-
-    paused = run_graph(
-        graph,
-        {"_runtime": runtime, "run_id": rid, "raw_input": "Build feed app"},
-        start_from="align",
-    )
-    assert paused["_paused_node"] == "gate_spec"
-    spec = store.get_run(rid)["spec"]
-    assert spec is not None
+    spec = stage.critique_spec(run_id=rid, aggregate=True)
     assert any(amb.id == "AMB-1" for amb in spec.open_ambiguities)
     assert len(spec.minority_notes) == 2
     assert any(
