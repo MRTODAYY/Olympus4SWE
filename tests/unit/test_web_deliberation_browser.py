@@ -166,3 +166,124 @@ def test_stage2_panel_blocks_until_disposition_then_selects_direction(delib_serv
             expect(panel).to_contain_text("已选定 opt-2")
         finally:
             browser.close()
+
+
+def _seed_stage1_run(store: RunStore, artifacts_root: Path) -> str:
+    note = c.CritiqueNote(
+        id="N-SCOPE-1",
+        perspective=c.CritiquePerspective.PRODUCT,
+        severity=c.CritiqueSeverity.BLOCKING,
+        summary="Login redirect behavior is unspecified for guests",
+        evidence_refs=["R1"],
+    )
+    amb = c.AmbiguityItem(
+        id="C-SCOPE-1",
+        question="Which auth method should MVP support?",
+        options=["Username + password", "Phone OTP"],
+        blocking=True,
+        impact="Defines registration flow",
+        default_assumption="Username + password",
+    )
+    spec = c.GoalSpec(
+        spec_id="spec-stage1-ui",
+        goal="Build a note-sharing community MVP",
+        requirements=[
+            c.RequirementItem(
+                id="R1",
+                description="Guests browse notes and sign in to post",
+                acceptance_criteria=["Unauthenticated write returns 401"],
+            )
+        ],
+        open_ambiguities=[amb],
+        minority_notes=[note],
+        status=c.SpecStatus.AWAITING_HUMAN,
+    )
+    summary = c.DeliberationSummary(
+        stage="align_deliberation",
+        choices=[
+            c.DeliberationChoice(
+                choice_id="C-SCOPE-1",
+                question=amb.question,
+                options=list(amb.options),
+                why_it_matters=amb.impact,
+                recommended_default=amb.default_assumption,
+                blocking=True,
+            )
+        ],
+        blocking_notes=[note],
+        merged_notes=[note],
+        suppressed_duplicates=1,
+    )
+    run_id = store.create_run(title="Community MVP", workflow_name="deliberative_blueprint")
+    store.save_spec(run_id, spec, actor="align")
+    run_dir = artifacts_root / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "deliberation-align.json").write_text(summary.model_dump_json(), encoding="utf-8")
+    store.append_event(
+        run_id=run_id,
+        stage="align_deliberation",
+        event_type="deliberation.round_completed",
+        actor="critic",
+        payload={"stage": "align_deliberation", "round_index": 0, "trigger": "initial"},
+    )
+    store.set_run_status(run_id, c.RunStatus.AWAITING_HUMAN)
+    return run_id
+
+
+def test_stage1_panel_confirms_choice_and_disposes_blocking_note(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store, artifacts_root = RunStore(tmp_path / "runs.db"), tmp_path / "artifacts"
+    run_id = _seed_stage1_run(store, artifacts_root)
+    supervisor = RunSupervisor(
+        store=store, workspace_root=repo, artifacts_root=artifacts_root,
+        provider_builder=lambda _cfg: MockLLMProvider(
+            responder=lambda *_a, **_k: LLMResponse(content="{}")
+        ),
+    )
+    app = AriadneApp(
+        store=store, workspace_root=repo, artifacts_root=artifacts_root, supervisor=supervisor
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(create_fastapi_app(app), host="127.0.0.1", port=0, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while not server.started:
+        assert time.monotonic() <= deadline, "uvicorn server did not start within 10s"
+        time.sleep(0.01)
+    url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    expect = playwright.expect
+    try:
+        with playwright.sync_playwright() as runtime:
+            chrome = os.environ.get("CHROME_PATH")
+            browser = (
+                runtime.chromium.launch(executable_path=chrome)
+                if chrome
+                else runtime.chromium.launch()
+            )
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(f"{url}/?run={run_id}&lang=zh#topology")
+                panel = page.locator("#delib-stage1")
+                expect(panel).to_be_visible()
+                expect(page.locator("#clarify-panel")).to_be_hidden()
+
+                choice = panel.locator("[data-choice-id='C-SCOPE-1']")
+                expect(choice).to_contain_text("产品评审 Agent")
+                choice.get_by_role("button", name="确认选择").click()
+                expect(choice).to_contain_text("已选定")
+
+                panel.get_by_role("tab", name="三视角评审意见 (1)").click()
+                note_card = panel.locator("[data-note-id='N-SCOPE-1']")
+                expect(note_card).to_contain_text("产品评审 Agent")
+                expect(note_card).to_contain_text("R1")
+                note_card.get_by_role("button", name="采纳并修复").click()
+                expect(note_card).to_contain_text("已处置")
+            finally:
+                browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10.0)
+        supervisor.shutdown()

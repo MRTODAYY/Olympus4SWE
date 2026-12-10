@@ -178,6 +178,49 @@ export const EN: Record<string, string> = {
     "deliberative_blueprint · Deliberative blueprint (2-stage blind debate + gate)",
   "阶段一三视角评审需求，阶段二只读盲写 2–3 条架构路线、挑刺修正并由人拍板，再展开 DesignSpec 与计划。":
     "Stage 1 reviews requirements across 3 lenses; Stage 2 drafts, challenges, and selects a route before DesignSpec.",
+
+  // deliberation Stage 1
+  "Stage 1 · 需求多维评审": "Stage 1 · Multi-perspective requirement review",
+  "Stage 1 · 需求三视角评审": "Stage 1 · Three-perspective requirement review",
+  "Stage 1 分区": "Stage 1 sections",
+  "产品 / 工程 / QA 冷启动只读评审 · 去重 {count} 项":
+    "Product / Engineering / QA cold-start review · {count} duplicates merged",
+  "⚠ {count} 项阻断未处置": "⚠ {count} blocking items unresolved",
+  "✓ Stage 1 无未决阻断项": "✓ No unresolved Stage 1 blockers",
+  "Stage 1 · 需求三视角评审已完成（选择题 {choices} · 意见 {notes}）· 点击展开回顾":
+    "Stage 1 · Review completed ({choices} choices · {notes} notes) · Expand",
+  "待拍板选择题 ({done}/{total})": "Decision choices ({done}/{total})",
+  "三视角评审意见 ({count})": "Critique notes ({count})",
+  "代码冲突 ({count})": "Code conflicts ({count})",
+  "全部 ({count})": "All ({count})",
+  "待选定 ({count})": "Pending ({count})",
+  "已选定 ({count})": "Decided ({count})",
+  "一键采用剩余 {count} 题推荐默认": "Apply recommended default to {count} pending",
+  "✓ 已选定：{answer}": "✓ Selected: {answer}",
+  "点选上方方案或输入自定义选择…": "Pick an option above or enter a custom answer…",
+  "更新选择": "Update",
+  "确认选择": "Confirm",
+  "产品视角": "Product",
+  "工程视角": "Engineering",
+  "QA 视角": "QA",
+  "产品评审 Agent": "Product Reviewer Agent",
+  "工程评审 Agent": "Engineering Reviewer Agent",
+  "QA 验收 Agent": "QA Reviewer Agent",
+  "三视角汇总 Agent": "3-Perspective Synthesizer",
+  "提问 →": "asks →",
+  "查仓冲突 →": "repo conflict →",
+  "需求规格 GoalSpec v{ver}": "GoalSpec v{ver}",
+  "当前需求规格 GoalSpec": "Current GoalSpec",
+  "提示": "Note",
+  "引用条款溯源 ({count})": "Cited clauses ({count})",
+  "追问修订": "Ask & repair",
+  "输入要融合到 GoalSpec 的补充约束…": "Enter extra constraints to merge into GoalSpec…",
+  "还有 {count} 项阻断意见未处置，可逐条或一键批量处理：":
+    "{count} blocking findings pending; dispose individually or in batch:",
+  "全部采纳并修复 ({count})": "Adopt & fix all ({count})",
+  "全部已知风险放行": "Accept risk for all",
+  "全部移出本期范围": "Defer all out of scope",
+  "三视角评审未提出额外异议或代码冲突。": "No additional critique notes or code conflicts.",
 };
 
 export const ZH: Record<string, string> = {
