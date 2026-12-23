@@ -308,10 +308,11 @@ def test_stage1_four_agent_panel_ruling_override_and_round_history(tmp_path: Pat
         artifacts_root=artifacts_root,
         supervisor=supervisor,
     )
-    run_id = supervisor.create_and_start(
+    run_id = supervisor.start_run(
+        title="做一个小红书",
         raw_input="做一个小红书",
         workflow_name="deliberative_blueprint",
-        workspace_root=str(repo),
+        workspace_root=repo,
         workspace_mode="greenfield",
         sync=True,
     )["run_id"]
