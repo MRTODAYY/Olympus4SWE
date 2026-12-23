@@ -111,6 +111,76 @@ def _option_payload(
 def _scripted_responder(spec_seed: c.GoalSpec) -> pb.MockResponder:
     def _respond(msgs: Sequence[pb.ChatMessage], *_args: Any, **_kw: Any) -> pb.LLMResponse:
         text = "\n".join(m.content for m in msgs)
+        if "Step 1 (Decomposition)" in text:
+            return pb.LLMResponse(
+                content=json.dumps(
+                    {
+                        "problem_framing": "Align modular item catalog API contract.",
+                        "key_tensions": ["Pagination contract"],
+                        "mandates": [
+                            {"role": "researcher", "mission": "Check repo contracts"},
+                            {"role": "logician", "mission": "Verify pagination invariants"},
+                            {"role": "contrarian", "mission": "Flag scope creep"},
+                        ],
+                    }
+                )
+            )
+        if "Peer Review & Internal Debate" in text:
+            role = (
+                "researcher"
+                if "from_role='researcher'" in text
+                else "logician"
+                if "from_role='logician'" in text
+                else "contrarian"
+            )
+            peer = "logician" if role != "logician" else "researcher"
+            return pb.LLMResponse(
+                content=json.dumps(
+                    {
+                        "messages": [
+                            {
+                                "message_id": f"m-{role}",
+                                "from_role": role,
+                                "to_role": peer,
+                                "stance": "verify",
+                                "claim": "Pagination contract verified.",
+                                "reasoning": "Matches GET /api/items.",
+                                "suggested_resolution": "Keep paginated GET /api/items.",
+                            }
+                        ]
+                    }
+                )
+            )
+        if "Step 4 (Final Synthesis)" in text:
+            return pb.LLMResponse(
+                content=json.dumps(
+                    {
+                        "executive_summary": "Converged on modular item catalog GoalSpec.",
+                        "resolved_conflicts": [],
+                        "adopted_insights": ["Verified GET /api/items seam"],
+                        "spec": spec_seed.model_dump(mode="json"),
+                    }
+                )
+            )
+        if "SpecialistReport" in text:
+            role = (
+                "researcher"
+                if "role='researcher'" in text
+                else "logician"
+                if "role='logician'" in text
+                else "contrarian"
+            )
+            return pb.LLMResponse(
+                content=json.dumps(
+                    {
+                        "role": role,
+                        "headline": f"{role} summary",
+                        "findings": [],
+                        "proposed_requirements": [],
+                        "blind_spots_flagged": [],
+                    }
+                )
+            )
         if "Requirements Alignment Architect" in text:
             updated = spec_seed.model_copy(
                 update={

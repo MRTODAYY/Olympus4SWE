@@ -22,6 +22,7 @@ from olympus.core.contracts import (
     DeliberationSummary,
     DesignSpec,
     DirectionDecision,
+    FourAgentDeliberation,
     GoalSpec,
     OptionRevision,
     ProviderTimeoutRetry,
@@ -1457,6 +1458,136 @@ def _interjection_payload(ev: RunEvent) -> dict[str, Any]:
     }
 
 
+def _project_live_four_agent(
+    events: Sequence[RunEvent],
+    persisted: FourAgentDeliberation | None,
+) -> dict[str, Any] | None:
+    """Merge live agent_started/agent_completed SSE events with persisted four-agent rounds."""
+    s1_agent_events = [
+        ev
+        for ev in events
+        if _is_stage1_deliberation_event(ev)
+        and ev.event_type in ("deliberation.agent_started", "deliberation.agent_completed")
+    ]
+    is_four_agent_started = any(
+        _is_stage1_deliberation_event(ev)
+        and ev.event_type == "deliberation.round_started"
+        and ev.payload.get("mode") == "four_agent"
+        for ev in events
+    )
+    if persisted is None and not s1_agent_events and not is_four_agent_started:
+        return None
+
+    runs_by_id: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    if persisted is not None:
+        for item in persisted.agent_runs:
+            runs_by_id[item.turn_id] = item.model_dump(mode="json")
+            order.append(item.turn_id)
+
+    for ev in s1_agent_events:
+        p = ev.payload
+        tid = str(p.get("turn_id") or "")
+        phase = str(p.get("phase") or "decompose")
+        role = str(p.get("role") or "captain")
+        if not tid or phase not in ("decompose", "investigate", "debate", "synthesize"):
+            continue
+        if role not in ("captain", "researcher", "logician", "contrarian"):
+            continue
+        if tid not in runs_by_id:
+            order.append(tid)
+            runs_by_id[tid] = {
+                "turn_id": tid,
+                "phase": phase,
+                "role": role,
+                "status": "running",
+                "model": str(p["model"]) if p.get("model") else None,
+                "summary": "",
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+                "duration_ms": 0,
+                "started_at": str(p.get("started_at") or ev.created_at.isoformat()),
+                "completed_at": None,
+            }
+        if ev.event_type == "deliberation.agent_completed":
+            rec = runs_by_id[tid]
+            rec["status"] = str(p.get("status") or "completed")
+            if p.get("model"):
+                rec["model"] = str(p["model"])
+            rec["summary"] = str(p.get("summary") or rec.get("summary") or "")
+            rec["input_tokens"] = int(p.get("input_tokens") or 0)
+            rec["output_tokens"] = int(p.get("output_tokens") or 0)
+            rec["cached_tokens"] = int(p.get("cached_tokens") or 0)
+            rec["duration_ms"] = int(p.get("duration_ms") or 0)
+            rec["completed_at"] = str(p.get("completed_at") or ev.created_at.isoformat())
+
+    agent_runs = [runs_by_id[tid] for tid in order if tid in runs_by_id]
+    last_started_seq = max(
+        (
+            ev.event_seq
+            for ev in events
+            if ev.event_type == "deliberation.round_started"
+            and _is_stage1_deliberation_event(ev)
+            and ev.payload.get("mode") == "four_agent"
+        ),
+        default=0,
+    )
+    last_completed_seq = max(
+        (
+            ev.event_seq
+            for ev in events
+            if ev.event_type == "deliberation.round_completed"
+            and _is_stage1_deliberation_event(ev)
+            and ev.payload.get("mode") == "four_agent"
+        ),
+        default=0,
+    )
+    last_failed_seq = max(
+        (
+            ev.event_seq
+            for ev in events
+            if ev.event_type == "deliberation.round_failed"
+            and _is_stage1_deliberation_event(ev)
+            and ev.payload.get("mode") == "four_agent"
+        ),
+        default=0,
+    )
+    last_terminal_seq = max(last_completed_seq, last_failed_seq)
+    round_in_flight = last_started_seq > last_terminal_seq
+    if not round_in_flight and last_failed_seq >= last_started_seq and last_failed_seq > 0:
+        for turn in agent_runs:
+            if turn.get("status") == "running":
+                turn["status"] = "failed"
+    active_phase = "ready"
+    legacy_running = last_started_seq == 0 and last_terminal_seq == 0
+    running = (
+        [item for item in agent_runs if item.get("status") == "running"]
+        if (round_in_flight or legacy_running)
+        else []
+    )
+    if running:
+        active_phase = str(running[-1]["phase"])
+    elif round_in_flight:
+        if agent_runs:
+            last_phase = str(agent_runs[-1]["phase"])
+            next_map = {
+                "decompose": "investigate",
+                "investigate": "debate",
+                "debate": "synthesize",
+                "synthesize": "synthesize",
+            }
+            active_phase = next_map.get(last_phase, "decompose")
+        else:
+            active_phase = "decompose"
+
+    return {
+        "active_phase": active_phase,
+        "rounds": [r.model_dump(mode="json") for r in (persisted.rounds if persisted else ())],
+        "agent_runs": agent_runs,
+    }
+
+
 def _build_stage1_deliberation(
     events: Sequence[RunEvent],
     spec: GoalSpec | None,
@@ -1477,7 +1608,34 @@ def _build_stage1_deliberation(
         if ev.event_type == "deliberation.human_interjected" and _is_stage1_deliberation_event(ev)
     ]
     if raw is not None:
-        summary = DeliberationSummary.model_validate_json(raw)
+        try:
+            summary = DeliberationSummary.model_validate_json(raw)
+        except ValidationError:
+            try:
+                raw_obj = json.loads(raw)
+            except json.JSONDecodeError:
+                raw_obj = None
+            if isinstance(raw_obj, dict):
+                known = {
+                    k: raw_obj[k]
+                    for k in (
+                        "stage",
+                        "choices",
+                        "code_conflicts",
+                        "blocking_notes",
+                        "merged_notes",
+                        "suppressed_duplicates",
+                        "four_agent",
+                    )
+                    if k in raw_obj
+                }
+                known.setdefault("stage", "align_deliberation")
+                try:
+                    summary = DeliberationSummary.model_validate(known)
+                except ValidationError:
+                    summary = DeliberationSummary(stage="align_deliberation")
+            else:
+                summary = DeliberationSummary(stage="align_deliberation")
         spec_notes = list(spec.minority_notes) if spec else []
         summary_has_id_collision = len({n.id for n in summary.merged_notes}) < len(
             summary.merged_notes
@@ -1548,6 +1706,7 @@ def _build_stage1_deliberation(
             "interjections": s1_interjections,
             "suppressed_duplicates": synced.suppressed_duplicates,
             "unresolved_blocking_ids": unresolved_blocking_ids,
+            "four_agent": _project_live_four_agent(events, synced.four_agent),
         }
     notes = list(spec.minority_notes) if spec is not None else []
     blocking = [n for n in notes if n.severity == CritiqueSeverity.BLOCKING]
@@ -1559,6 +1718,7 @@ def _build_stage1_deliberation(
         "interjections": s1_interjections,
         "suppressed_duplicates": 0,
         "unresolved_blocking_ids": [n.id for n in blocking if not n.resolved],
+        "four_agent": _project_live_four_agent(events, None),
     }
 
 
@@ -2214,7 +2374,19 @@ def build_run_projection(
             "detail": "融合完成后将生成新版本供您确认，期间暂不可批准旧版规格。",
             "actions": [],
         }
-    elif spec is not None and not spec_approved:
+    elif spec is not None and not spec_approved and not (
+        snap["status"] in (RunStatus.ALIGNING, RunStatus.RUNNING)
+        and (
+            workflow_view.get("current_node") == "critic"
+            or (
+                deliberation is not None
+                and isinstance(deliberation.get("stage1"), dict)
+                and isinstance(deliberation["stage1"].get("four_agent"), dict)
+                and deliberation["stage1"]["four_agent"].get("active_phase")
+                in ("decompose", "investigate", "debate", "synthesize")
+            )
+        )
+    ):
         blockers = spec.unresolved_blockers()
         hitl_banner = {
             "kind": "spec_gate",
