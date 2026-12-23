@@ -408,6 +408,20 @@ def _node_align(state: dict[str, Any], params: Mapping[str, Any]) -> dict[str, A
     )
     if bool(params.get("auto_approve", False)) and not spec.unresolved_blockers():
         spec = stage.confirm_spec(run_id=run_id, approver=runtime.approver)
+    if (
+        bool(params.get("pause_on_blockers", False))
+        and not _gate_auto(runtime)
+        and spec.unresolved_blockers()
+    ):
+        raise GraphPaused(
+            str(params.get("_node_name") or "align"),
+            "GoalSpec has unresolved blocking ambiguities awaiting human clarification",
+            {
+                "spec": spec.model_dump(mode="json"),
+                "route": "blocked",
+                "pause_kind": "clarify",
+            },
+        )
     return {
         "spec": spec.model_dump(mode="json"),
         "route": "blocked" if spec.unresolved_blockers() else "ready",
@@ -417,6 +431,19 @@ def _node_align(state: dict[str, Any], params: Mapping[str, Any]) -> dict[str, A
 def _node_critique(state: dict[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
     runtime = _runtime(state)
     run_id = _run_id(state)
+    if bool(params.get("four_agent", False)):
+        spec = _align_stage(runtime).run_four_agent_deliberation(
+            run_id=run_id,
+            raw_goal=str(state.get("raw_input", "")),
+            constraints=list(state.get("constraints") or []),
+            workspace_mode=state.get("workspace_mode"),
+            strict_canonical=bool(params.get("strict_canonical", True)),
+            max_steps=min(runtime.max_steps, 6),
+        )
+        return {
+            "spec": spec.model_dump(mode="json"),
+            "route": "blocked" if spec.unresolved_blockers() else "ready",
+        }
     deliberate = bool(params.get("deliberation", False))
     if not (runtime.enable_critique or bool(params.get("enabled", False)) or deliberate):
         return {"route": "ready"}
