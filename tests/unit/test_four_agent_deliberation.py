@@ -936,3 +936,196 @@ def test_four_agent_brownfield_enables_readonly_tools_for_researcher_only(
     assert researcher_tools and len(researcher_tools[0]) > 0
     assert all("write" not in name and "edit" not in name for name in researcher_tools[0])
     assert all(len(names) == 0 for names in other_tools)
+
+
+def test_four_agent_publishes_summary_before_set_run_status_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="提交顺序防裂脑", workflow_name="deliberative_blueprint")
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=_four_agent_responder(with_pending_decision=True)),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+
+    orig_set_status = store.set_run_status
+
+    def fail_on_awaiting_after_save(
+        run_id: str, status: c.RunStatus, *args: object, **kwargs: object
+    ) -> int:
+        if status == c.RunStatus.AWAITING_HUMAN and kwargs.get("detail"):
+            raise ConcurrencyConflictError("simulated concurrent pause right after save_spec")
+        return orig_set_status(run_id, status, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "set_run_status", fail_on_awaiting_after_save)
+
+    with pytest.raises(ConcurrencyConflictError):
+        stage.run_four_agent_deliberation(
+            run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+        )
+
+    # SQLite committed the new spec; deliberation-align.json MUST already be published on disk!
+    summary = stage.load_deliberation_summary(rid)
+    assert summary is not None and summary.four_agent is not None
+    assert len(summary.four_agent.rounds) == 1
+    assert summary.four_agent.rounds[0].pending_decisions[0].decision_id == "HD-1"
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"overrides": {"CF-1": None}},
+        {"overrides": {"CF-1": False}},
+        {"overrides": {"CF-1": "   "}},
+        {"conflict_id": "CF-1", "override": None},
+        {"rulings": {"HD-1": {"answer": None}}},
+    ],
+)
+def test_four_agent_rejects_null_and_non_string_ruling_values(
+    tmp_path: Path, bad_payload: dict[str, object]
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="空值改判拒绝", workflow_name="deliberative_blueprint")
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=_four_agent_responder(with_pending_decision=True)),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+    stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+    )
+    before = store.get_run(rid)
+    with pytest.raises(ValueError, match="non-empty string"):
+        stage.handle_four_agent_ask_and_repair(
+            run_id=rid,
+            raw_goal="做一个小红书",
+            target_id="human_rulings",
+            message=json.dumps(bad_payload),
+        )
+    after = store.get_run(rid)
+    assert after["status"] == c.RunStatus.AWAITING_HUMAN
+    assert after["state_revision"] == before["state_revision"]
+
+
+def test_four_agent_ruling_failure_recovers_status_and_emits_round_failed(
+    tmp_path: Path,
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="拍板失败恢复", workflow_name="deliberative_blueprint")
+    base = _four_agent_responder(with_pending_decision=True)
+
+    def fail_on_ruling(
+        msgs: Sequence[pb.ChatMessage], tools: Sequence[pb.ToolSpec]
+    ) -> pb.LLMResponse:
+        if msgs and "applying authoritative HUMAN rulings" in msgs[0].content:
+            raise RuntimeError("simulated ruling provider timeout")
+        return base(msgs, tools)
+
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=fail_on_ruling),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+    stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+    )
+
+    with pytest.raises(RuntimeError, match="simulated ruling provider timeout"):
+        stage.apply_four_agent_ruling(
+            run_id=rid,
+            raw_goal="做一个小红书",
+            target_id="human_rulings",
+            message=json.dumps({"rulings": {"HD-1": {"answer": "按页分页加载"}}}),
+        )
+
+    assert store.get_run(rid)["status"] == c.RunStatus.AWAITING_HUMAN
+    assert any(
+        ev.event_type == "deliberation.round_failed"
+        and ev.payload.get("trigger") == "human_ruling"
+        for ev in store.list_events(rid)
+    )
+
+
+def test_four_agent_rejects_corrupted_summary_and_unanswered_align_blockers(
+    tmp_path: Path,
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="损坏JSON与非HD阻塞保护", workflow_name="deliberative_blueprint")
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=_four_agent_responder(with_pending_decision=True)),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(
+        store,
+        rid,
+        "做一个小红书",
+        open_ambiguities=[
+            c.AmbiguityItem(
+                id="A1",
+                question="首版核心产品形态是什么？",
+                impact="决定首版页面集合",
+                blocking=True,
+                answer=None,
+            )
+        ],
+    )
+    before = store.get_run(rid)
+    with pytest.raises(ValueError, match="unresolved align blockers"):
+        stage.handle_four_agent_ask_and_repair(
+            run_id=rid,
+            raw_goal="做一个小红书",
+            target_id=None,
+            message="请直接重议",
+        )
+    assert store.get_run(rid)["status"] == c.RunStatus.AWAITING_HUMAN
+    assert store.get_run(rid)["state_revision"] == before["state_revision"]
+
+    bad_path = tmp_path / "runs" / rid / "deliberation-align.json"
+    bad_path.parent.mkdir(parents=True, exist_ok=True)
+    bad_path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError, match="Corrupted deliberation-align.json"):
+        stage.run_four_agent_deliberation(
+            run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+        )
+    assert store.get_run(rid)["status"] == c.RunStatus.AWAITING_HUMAN
+    assert store.get_run(rid)["state_revision"] == before["state_revision"]
+
+
+def test_four_agent_forces_pending_decisions_blocking_true(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="强制主观分歧阻断审批", workflow_name="deliberative_blueprint")
+    base = _four_agent_responder(with_pending_decision=True)
+
+    def nonblocking_fork_responder(
+        msgs: Sequence[pb.ChatMessage], tools: Sequence[pb.ToolSpec]
+    ) -> pb.LLMResponse:
+        resp = base(msgs, tools)
+        if msgs and "Step 4 (Final Synthesis)" in msgs[0].content:
+            payload = json.loads(resp.content)
+            payload["pending_decisions"][0]["blocking"] = False
+            return pb.LLMResponse(content=json.dumps(payload, ensure_ascii=False))
+        return resp
+
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=nonblocking_fork_responder),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+    final_spec = stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+    )
+    assert final_spec.unresolved_blockers() == ["ambiguity:HD-1"]
+    summary = stage.load_deliberation_summary(rid)
+    assert summary is not None and summary.four_agent is not None
+    assert summary.four_agent.rounds[0].pending_decisions[0].blocking is True

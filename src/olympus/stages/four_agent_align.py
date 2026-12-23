@@ -108,12 +108,36 @@ def _next_monotonic_index(used: set[str], pattern: re.Pattern[str]) -> int:
     return highest + 1
 
 
+def _run_parallel_with_deadline[R](
+    fn: Callable[[SpecialistRole], R],
+    roles: Sequence[SpecialistRole],
+    *,
+    timeout_s: float = _SPECIALIST_TURN_TIMEOUT_S,
+) -> list[R]:
+    """Run specialist tasks in parallel under a shared deadline without blocking on timeout."""
+    pool = ThreadPoolExecutor(max_workers=len(roles))
+    deadline = time.monotonic() + timeout_s
+    futures = [pool.submit(fn, role) for role in roles]
+    timed_out = False
+    try:
+        results: list[R] = []
+        for fut in futures:
+            remaining = max(0.0, deadline - time.monotonic())
+            results.append(fut.result(timeout=remaining))
+        return results
+    except TimeoutError:
+        timed_out = True
+        raise
+    finally:
+        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+
+
 def _normalize_decision_forks(
     decisions: Sequence[HumanDecisionFork],
     *,
     locked_ids: set[str] | frozenset[str],
 ) -> list[HumanDecisionFork]:
-    """Enforce globally monotonic HD-* namespace and prevent collisions with locked/prior IDs."""
+    """Enforce globally monotonic HD-* namespace, blocking=True, and collision safety."""
     normalized: list[HumanDecisionFork] = []
     used: set[str] = {lid.upper() for lid in locked_ids}
     next_idx = _next_monotonic_index(used, _HD_NUM_RE)
@@ -128,11 +152,12 @@ def _normalize_decision_forks(
             final_id = f"HD-{next_idx}"
             next_idx += 1
         used.add(final_id.upper())
-        normalized.append(
-            fork
-            if fork.decision_id == final_id
-            else fork.model_copy(update={"decision_id": final_id})
-        )
+        updates: dict[str, Any] = {}
+        if fork.decision_id != final_id:
+            updates["decision_id"] = final_id
+        if not fork.blocking:
+            updates["blocking"] = True
+        normalized.append(fork.model_copy(update=updates) if updates else fork)
     return normalized
 
 
@@ -738,11 +763,7 @@ def run_four_agent_round(
                 report = report.model_copy(update={"role": role})
             return report, metric
 
-        with ThreadPoolExecutor(max_workers=len(_SPECIALIST_ROLES)) as pool:
-            step2_futures = [pool.submit(_run_specialist, role) for role in _SPECIALIST_ROLES]
-            step2_results = [
-                fut.result(timeout=_SPECIALIST_TURN_TIMEOUT_S) for fut in step2_futures
-            ]
+        step2_results = _run_parallel_with_deadline(_run_specialist, _SPECIALIST_ROLES)
 
         reports = [item[0] for item in step2_results]
         round_metrics.extend(item[1] for item in step2_results)
@@ -785,11 +806,7 @@ def run_four_agent_round(
             ]
             return cleaned_msgs, metric
 
-        with ThreadPoolExecutor(max_workers=len(_SPECIALIST_ROLES)) as pool:
-            step3_futures = [pool.submit(_run_peer_review, role) for role in _SPECIALIST_ROLES]
-            step3_results = [
-                fut.result(timeout=_SPECIALIST_TURN_TIMEOUT_S) for fut in step3_futures
-            ]
+        step3_results = _run_parallel_with_deadline(_run_peer_review, _SPECIALIST_ROLES)
 
         debate_messages = [msg for msgs, _ in step3_results for msg in msgs]
         round_metrics.extend(item[1] for item in step3_results)
@@ -973,6 +990,9 @@ def run_four_agent_round(
             ],
         )
         round_committed = True
+        if staged_summary_tmp is not None and summary_target is not None:
+            os.replace(staged_summary_tmp, summary_target)
+            staged_summary_tmp = None
         store.set_run_status(
             run_id,
             RunStatus.AWAITING_HUMAN,
@@ -984,9 +1004,6 @@ def run_four_agent_round(
                 "blockers": final_spec.unresolved_blockers(),
             },
         )
-        if staged_summary_tmp is not None and summary_target is not None:
-            os.replace(staged_summary_tmp, summary_target)
-            staged_summary_tmp = None
 
         return final_spec, summary
     except Exception as exc:
@@ -1088,29 +1105,58 @@ def _parse_ruling_payload(
         raw_spec_hash = parsed.get("spec_hash")
         if isinstance(raw_spec_hash, str) and raw_spec_hash.strip():
             expected_spec_hash = raw_spec_hash.strip()
-        raw_rulings = parsed.get("rulings")
-        if isinstance(raw_rulings, dict):
+        if "rulings" in parsed and parsed["rulings"] is not None:
+            raw_rulings = parsed["rulings"]
+            if not isinstance(raw_rulings, dict):
+                raise ValueError("Ruling payload 'rulings' must be a JSON object")
             for did, item in raw_rulings.items():
-                key = str(did).strip()
-                if not key:
-                    continue
+                if not isinstance(did, str) or not did.strip():
+                    raise ValueError("Ruling decision_id must be a non-empty string")
+                key = did.strip()
                 if isinstance(item, dict):
-                    ans = str(item.get("answer") or "").strip()
-                    oid = str(item.get("option_id") or "").strip() or None
-                    if ans:
-                        fork_rulings[key] = (oid, ans)
+                    raw_ans = item.get("answer")
+                    if not isinstance(raw_ans, str) or not raw_ans.strip():
+                        raise ValueError(f"Ruling answer for '{key}' must be a non-empty string")
+                    raw_oid = item.get("option_id")
+                    if raw_oid is not None and not isinstance(raw_oid, str):
+                        raise ValueError(f"Ruling option_id for '{key}' must be a string or null")
+                    oid = raw_oid.strip() or None if isinstance(raw_oid, str) else None
+                    fork_rulings[key] = (oid, raw_ans.strip())
                 elif isinstance(item, str) and item.strip():
                     fork_rulings[key] = (None, item.strip())
-        cid = str(parsed.get("conflict_id") or "").strip()
-        override = str(parsed.get("override") or "").strip()
-        if cid and override:
-            conflict_overrides[cid] = override
-        raw_overrides = parsed.get("overrides")
-        if isinstance(raw_overrides, dict):
+                else:
+                    raise ValueError(f"Ruling value for '{key}' must be a non-empty string")
+        if "conflict_id" in parsed or "override" in parsed:
+            raw_cid = parsed.get("conflict_id")
+            raw_ov = parsed.get("override")
+            if (
+                not isinstance(raw_cid, str)
+                or not raw_cid.strip()
+                or not isinstance(raw_ov, str)
+                or not raw_ov.strip()
+            ):
+                raise ValueError("conflict_id and override must be non-empty strings")
+            conflict_overrides[raw_cid.strip()] = raw_ov.strip()
+        if "overrides" in parsed and parsed["overrides"] is not None:
+            raw_overrides = parsed["overrides"]
+            if not isinstance(raw_overrides, dict):
+                raise ValueError("Conflict 'overrides' must be a JSON object")
             for cid_key, val in raw_overrides.items():
-                if str(cid_key).strip() and str(val).strip():
-                    conflict_overrides[str(cid_key).strip()] = str(val).strip()
-        extra_note = str(parsed.get("note") or "").strip()
+                if (
+                    not isinstance(cid_key, str)
+                    or not cid_key.strip()
+                    or not isinstance(val, str)
+                    or not val.strip()
+                ):
+                    raise ValueError(
+                        "Conflict override keys and values must be non-empty strings"
+                    )
+                conflict_overrides[cid_key.strip()] = val.strip()
+        if "note" in parsed and parsed["note"] is not None:
+            raw_note = parsed["note"]
+            if not isinstance(raw_note, str):
+                raise ValueError("Ruling 'note' must be a string")
+            extra_note = raw_note.strip()
     elif target_id:
         tid = target_id.strip()
         if tid in cids or (tid not in dids and tid.upper().startswith(("RC-", "CF-"))):
@@ -1537,6 +1583,9 @@ def apply_four_agent_human_ruling(
             ],
         )
         round_committed = True
+        if staged_summary_tmp is not None and summary_target is not None:
+            os.replace(staged_summary_tmp, summary_target)
+            staged_summary_tmp = None
         store.set_run_status(
             run_id,
             RunStatus.AWAITING_HUMAN,
@@ -1548,9 +1597,6 @@ def apply_four_agent_human_ruling(
                 "blockers": final_spec.unresolved_blockers(),
             },
         )
-        if staged_summary_tmp is not None and summary_target is not None:
-            os.replace(staged_summary_tmp, summary_target)
-            staged_summary_tmp = None
 
         return final_spec, updated_summary
     except Exception as exc:
