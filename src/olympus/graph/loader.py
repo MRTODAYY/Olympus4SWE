@@ -73,13 +73,19 @@ WorkflowGod = Literal["prometheus", "athena", "hephaestus", "momus", "argus"]
 WorkflowCostTier = Literal["low", "medium", "high", "very_high"]
 WorkflowContinuationMode = Literal["structured", "conversational"]
 
-# Grandfathered builtin workflow hashes kept resumable across deliberate topology slimming.
+# Grandfathered builtin workflow hashes kept resumable across deliberate topology updates.
 _LEGACY_COMPATIBLE_WORKFLOW_HASHES: dict[str, frozenset[str]] = {
     "pstack_bugfix": frozenset(
         {
             "sha256:de29f255ff0c64f35d9060e199d66a3d938d8e5cbcd4b6a33e7239ffb02c8dbe",
             "sha256:80113e28e2fabda672bc775ff318871f7b1dae82759865fa0afcdac95837b51d",
             "sha256:494f1d38eca1f8869d771c0beb3c269b840a369f62590ecd4b2955c0cf7c0f40",
+        }
+    ),
+    "deliberative_blueprint": frozenset(
+        {
+            "sha256:fe84a7ce0f5939c9b0d2e990aee553192fa8b9578121c7135116bbf858778850",
+            "sha256:bcb91e721858e50dfd9acc9f2913ec28bf3e1be8526214902085818fe897e626",
         }
     ),
 }
