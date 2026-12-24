@@ -633,6 +633,7 @@ def run_four_agent_round(
             "trigger": trigger,
             "mode": "four_agent",
             "shared_prefix_chars": len(shared_prefix),
+            "user_followup": follow_up.strip(),
         },
     )
 
@@ -657,6 +658,7 @@ def run_four_agent_round(
         validator: Callable[[T], Sequence[str]] | None = None,
         max_validation_retries: int = 0,
         on_validation_exhausted: Callable[[T, list[str]], T] | None = None,
+        extra_completed_payload: Callable[[T], dict[str, Any]] | None = None,
     ) -> tuple[T, AgentTurnMetric]:
         turn_id = new_id(f"fa_{role[:3]}")
         started_at = _now_iso()
@@ -748,6 +750,9 @@ def run_four_agent_round(
             started_at=started_at,
             completed_at=completed_at,
         )
+        extra_payload = (
+            extra_completed_payload(result) if extra_completed_payload is not None else {}
+        )
         store.append_event(
             run_id=run_id,
             stage="align",
@@ -757,6 +762,7 @@ def run_four_agent_round(
                 "stage": "align_deliberation",
                 "round_index": round_index,
                 **metric.model_dump(mode="json"),
+                **extra_payload,
             },
         )
         return result, metric
@@ -780,6 +786,7 @@ def run_four_agent_round(
             model_cls=CaptainPlan,
             disable_tools=True,
             summarize=lambda p: p.problem_framing,
+            extra_completed_payload=lambda p: {"plan": p.model_dump(mode="json")},
         )
         round_metrics.append(m_plan)
 
@@ -812,6 +819,11 @@ def run_four_agent_round(
                 model_cls=SpecialistReport,
                 disable_tools=(role != "researcher" or not is_brownfield),
                 summarize=lambda r: r.headline,
+                extra_completed_payload=lambda r: {
+                    "report": (
+                        r.model_copy(update={"role": role}) if r.role != role else r
+                    ).model_dump(mode="json")
+                },
             )
             if report.role != role:
                 report = report.model_copy(update={"role": role})
@@ -854,6 +866,12 @@ def run_four_agent_round(
                     if o.messages
                     else f"{_ROLE_LABELS[role]} 完成同伴互审"
                 ),
+                extra_completed_payload=lambda o: {
+                    "debate_messages": [
+                        msg.model_copy(update={"from_role": role}).model_dump(mode="json")
+                        for msg in o.messages
+                    ]
+                },
             )
             cleaned_msgs = [
                 msg.model_copy(update={"from_role": role}) for msg in out.messages
