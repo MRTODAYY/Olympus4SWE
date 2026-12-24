@@ -140,6 +140,11 @@ Rules:
     For `web_app` and `rest_api`, also include the runnable server entrypoint file (such as
     `package.json` with a `start` script, `run.sh`, `app.py`/`server.js`, or a runnable
     `src/**/main.{ts,mjs,js,py}` binding `HOST`/`PORT`) inside the owning module's `target_paths`.
+    When `deliverable_kind='desktop'`, at least one module MUST own a real launchable desktop GUI
+    surface in its `target_paths` (an Electron/Tauri/Wails/Neutralino shell with HTML
+    renderer, a native GUI window toolkit entrypoint such as PySide/PyQt/Tkinter/Qt/SwiftUI/
+    WPF/Swing/JavaFX/egui, or a runnable local HTML UI shell); never design pure in-memory
+    state stubs or headless-only modules as a `desktop` client.
 14. Output ONLY a single JSON object conforming to DesignSpec (no $comment/$schema/extra keys)."""
 
 

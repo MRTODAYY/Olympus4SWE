@@ -5978,3 +5978,64 @@ def test_single_task_web_app_product_failure_repairs_and_completes(
     recorded = [e for e in events if e.event_type == "review.verdict_recorded"]
     assert [e.payload["task_id"] for e in recorded] == ["T1"]
     assert out["plan"].content_hash == plan.content_hash
+
+
+def test_single_task_desktop_in_memory_stub_repairs_to_real_gui_and_completes(
+    tmp_path: Path,
+) -> None:
+    from olympus.core.contracts import DeliverableKind
+
+    _init_repo(tmp_path)
+    store = RunStore(tmp_path / ".olympus" / "desktop-product.db")
+    run_id = store.create_run(
+        title="Desktop product", mode=RunMode.EXECUTION,
+        budget_policy=BudgetPolicy(max_concurrent_tasks=1),
+    )
+    spec = GoalSpec(
+        spec_id="spec-desktop-product",
+        goal="Ship an interactive desktop office client",
+        requirements=[{
+            "id": "R1", "description": "Launch a visible desktop GUI window",
+            "acceptance_criteria": ["Desktop entrypoint launches a real GUI window"],
+        }],
+        deliverable_kind=DeliverableKind.DESKTOP,
+    )
+    store.save_spec(run_id, spec)
+    AlignStage(store=store, provider=MockLLMProvider(), workspace_root=tmp_path).confirm_spec(
+        run_id=run_id, approver="zeus"
+    )
+    plan = TaskPlan.model_validate({
+        "plan_id": "plan-desktop-single", "spec_id": spec.spec_id, "spec_hash": spec.content_hash,
+        "tasks": [{
+            "task_id": "T1", "title": "Desktop client",
+            "objective": "Ship a runnable desktop GUI client",
+            "requirement_refs": ["R1"], "write_scope": ["desktop_client.py"],
+            "acceptance_checks": [{
+                "id": "T1-REV", "kind": CheckKind.INDEPENDENT_REVIEW.value,
+                "description": "Cold review",
+            }],
+        }],
+    })
+    _approve_plan(store, run_id, plan)
+    review_prompts: list[str] = []
+    worker = _RepairAwareWorker(
+        {"T1": {"desktop_client.py": 'def render(): return {"screen": "login", "lines": []}\n'}},
+        repairs=[{"desktop_client.py": "import tkinter as tk\nroot = tk.Tk()\nroot.mainloop()\n"}],
+    )
+    stage = OrchestrateStage(
+        store=store, workspace_root=tmp_path,
+        provider=_scripted_reviewer([_PASSING_VERDICT], review_prompts),
+        execution_drivers=ExecutionDriversConfig(worker_driver="repair-aware"),
+        driver_registry=DriverRegistry({"repair-aware": worker}),
+    )
+
+    out = stage.run_execution(run_id=run_id)
+
+    assert out["status"] == RunStatus.COMPLETED, out
+    assert worker.turns == ["T1", "hephaestus:repair-1"]
+    assert "desktop" in worker.repair_prompts[0].lower()
+    product_events = [
+        e.payload for e in store.list_events(run_id) if e.event_type == "product.verified"
+    ]
+    assert [payload["passed"] for payload in product_events] == [False, True]
+    assert len(review_prompts) == 1
