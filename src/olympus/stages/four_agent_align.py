@@ -121,22 +121,22 @@ def _run_parallel_with_deadline[R](
     *,
     timeout_s: float = _SPECIALIST_TURN_TIMEOUT_S,
 ) -> list[R]:
-    """Run specialist tasks in parallel under a shared deadline without blocking on timeout."""
+    """Run specialist tasks in parallel under a shared deadline without blocking on failure."""
     pool = ThreadPoolExecutor(max_workers=len(roles))
     deadline = time.monotonic() + timeout_s
     futures = [pool.submit(fn, role) for role in roles]
-    timed_out = False
+    failed = False
     try:
         results: list[R] = []
         for fut in futures:
             remaining = max(0.0, deadline - time.monotonic())
             results.append(fut.result(timeout=remaining))
         return results
-    except TimeoutError:
-        timed_out = True
+    except BaseException:
+        failed = True
         raise
     finally:
-        pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
+        pool.shutdown(wait=not failed, cancel_futures=failed)
 
 
 def _normalize_decision_forks(
@@ -1185,11 +1185,15 @@ def _parse_ruling_payload(
     dids = known_decision_ids or set()
 
     if isinstance(parsed, dict):
-        raw_round_idx = parsed.get("round_index")
-        if isinstance(raw_round_idx, int) and not isinstance(raw_round_idx, bool):
+        if "round_index" in parsed and parsed["round_index"] is not None:
+            raw_round_idx = parsed["round_index"]
+            if not isinstance(raw_round_idx, int) or isinstance(raw_round_idx, bool):
+                raise ValueError("Ruling 'round_index' must be an integer")
             expected_round_index = raw_round_idx
-        raw_spec_hash = parsed.get("spec_hash")
-        if isinstance(raw_spec_hash, str) and raw_spec_hash.strip():
+        if "spec_hash" in parsed and parsed["spec_hash"] is not None:
+            raw_spec_hash = parsed["spec_hash"]
+            if not isinstance(raw_spec_hash, str) or not raw_spec_hash.strip():
+                raise ValueError("Ruling 'spec_hash' must be a non-empty string")
             expected_spec_hash = raw_spec_hash.strip()
         if "rulings" in parsed and parsed["rulings"] is not None:
             raw_rulings = parsed["rulings"]
@@ -1243,7 +1247,9 @@ def _parse_ruling_payload(
             if not isinstance(raw_note, str):
                 raise ValueError("Ruling 'note' must be a string")
             extra_note = raw_note.strip()
-    elif target_id:
+    elif target_id and target_id.strip():
+        if not raw:
+            raise ValueError("Human ruling message must be a non-empty string")
         tid = target_id.strip()
         if tid in cids or (tid not in dids and tid.upper().startswith(("RC-", "CF-"))):
             conflict_overrides[tid] = raw
@@ -1645,11 +1651,14 @@ def apply_four_agent_human_ruling(
             merged_item = merged_by_id.get(cf.conflict_id)
             if merged_item is not None:
                 update_fields: dict[str, Any] = {
-                    "resolution": merged_item.resolution.strip(),
                     "overridden_by_human": True,
                 }
-                if merged_item.rationale.strip():
-                    update_fields["rationale"] = merged_item.rationale.strip()
+                merged_resolution = merged_item.resolution.strip()
+                if merged_resolution:
+                    update_fields["resolution"] = merged_resolution
+                merged_rationale = merged_item.rationale.strip()
+                if merged_rationale:
+                    update_fields["rationale"] = merged_rationale
                 final_conflicts.append(cf.model_copy(update=update_fields))
             else:
                 final_conflicts.append(cf)

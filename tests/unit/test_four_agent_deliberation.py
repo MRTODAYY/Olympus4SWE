@@ -1246,3 +1246,143 @@ def test_four_agent_conflict_override_merges_into_resolution_instead_of_overwrit
     assert rc2_after.overridden_by_human is True
     assert "余额不足前置返回400且不写入分录" in rc2_after.resolution
     assert "同时记录审计日志" in rc2_after.resolution
+
+
+def test_four_agent_whitespace_merged_conflict_falls_back_cleanly(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="空白融合文本安全回退", workflow_name="deliberative_blueprint")
+    base = _four_agent_responder(with_pending_decision=True)
+
+    def whitespace_merge_responder(
+        msgs: Sequence[pb.ChatMessage], tools: Sequence[pb.ToolSpec]
+    ) -> pb.LLMResponse:
+        resp = base(msgs, tools)
+        sys_txt = msgs[0].content if msgs else ""
+        if "applying authoritative HUMAN rulings" in sys_txt:
+            payload = json.loads(resp.content)
+            payload["merged_conflicts"] = [
+                {
+                    "conflict_id": "CF-1",
+                    "resolution": "   ",
+                    "rationale": "按人工改判补充说明",
+                }
+            ]
+            return pb.LLMResponse(content=json.dumps(payload, ensure_ascii=False))
+        return resp
+
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=whitespace_merge_responder),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+    s1 = stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+    )
+    stage.apply_four_agent_ruling(
+        run_id=rid,
+        raw_goal="做一个小红书",
+        target_id="CF-1",
+        message=json.dumps(
+            {
+                "round_index": 0,
+                "spec_hash": s1.content_hash,
+                "conflict_id": "CF-1",
+                "override": "首版保留收藏夹并支持查看我的收藏",
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+    reloaded = stage.load_deliberation_summary(rid)
+    assert reloaded is not None and reloaded.four_agent is not None
+    cf1 = reloaded.four_agent.rounds[0].resolved_conflicts[0]
+    assert cf1.overridden_by_human is True
+    assert cf1.resolution.strip() != ""
+    assert "首版保留收藏夹并支持查看我的收藏" in cf1.resolution
+    assert cf1.rationale == "按人工改判补充说明"
+
+
+@pytest.mark.parametrize(
+    ("target_id", "message"),
+    [
+        ("CF-1", ""),
+        ("CF-1", "   "),
+        ("HD-1", ""),
+        ("HD-1", "   "),
+        (
+            "human_rulings",
+            json.dumps({"round_index": "0", "rulings": {"HD-1": {"answer": "分页"}}}),
+        ),
+        (
+            "human_rulings",
+            json.dumps({"round_index": True, "rulings": {"HD-1": {"answer": "分页"}}}),
+        ),
+        (
+            "human_rulings",
+            json.dumps({"spec_hash": 123, "rulings": {"HD-1": {"answer": "分页"}}}),
+        ),
+        (
+            "human_rulings",
+            json.dumps({"spec_hash": "   ", "rulings": {"HD-1": {"answer": "分页"}}}),
+        ),
+    ],
+)
+def test_four_agent_rejects_blank_plaintext_and_invalid_binding_types(
+    tmp_path: Path, target_id: str, message: str
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(
+        title="纯文本空白与非法绑定类型拒绝",
+        workflow_name="deliberative_blueprint",
+    )
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=_four_agent_responder(with_pending_decision=True)),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个小红书")
+    stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个小红书", workspace_mode="greenfield"
+    )
+    before = store.get_run(rid)
+    with pytest.raises(ValueError):
+        stage.handle_four_agent_ask_and_repair(
+            run_id=rid,
+            raw_goal="做一个小红书",
+            target_id=target_id,
+            message=message,
+        )
+    after = store.get_run(rid)
+    assert after["status"] == c.RunStatus.AWAITING_HUMAN
+    assert after["state_revision"] == before["state_revision"]
+
+
+def test_four_agent_parallel_deadline_does_not_block_on_sibling_error() -> None:
+    import threading
+    import time
+
+    from olympus.stages.four_agent_align import _run_parallel_with_deadline
+
+    release = threading.Event()
+
+    def worker(role: str) -> str:
+        if role == "researcher":
+            raise RuntimeError("boom")
+        release.wait(timeout=5.0)
+        return role
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="boom"):
+            _run_parallel_with_deadline(
+                worker,
+                ("researcher", "logician", "contrarian"),
+                timeout_s=5.0,
+            )
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5
+    finally:
+        release.set()
