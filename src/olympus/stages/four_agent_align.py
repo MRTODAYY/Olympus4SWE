@@ -494,6 +494,8 @@ _DEBATE_SYSTEM_TEMPLATE = f"""You are the {{role_label}} ({{role}}) in Step 3
 You have just received Step-2 reports from ALL THREE specialists (researcher, logician,
 contrarian). Cross-examine your peers honestly and concretely:
 - Emit 1-3 PeerDebateMessage items directed at peers (`to_role` = another specialist or `all`).
+- Spread your 1-3 messages across DIFFERENT peers and DIFFERENT concrete findings/topics (do
+  not pile multiple messages onto the exact same point).
 - Stay in your own role's lens when critiquing peers.
 {_PLAIN_STYLE_RULE}
 - Write `claim` as ONE crisp plain-spoken headline (<=40 chars) naming the concrete topic,
