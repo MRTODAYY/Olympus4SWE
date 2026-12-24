@@ -411,48 +411,71 @@ def _extract_usage_from_event(
 
 _CAPTAIN_DECOMPOSE_SYSTEM = """You are the Captain (总控队长) of a 4-agent requirements team.
 Your job in Step 1 (Decomposition) is to analyze the user's goal, expose the 2-4 sharpest
-tensions or unknowns, and dispatch clear, non-overlapping mandates to three specialists:
-1. researcher (事实调研): grounds facts — checks existing workspace files if brownfield,
-   or establishes concrete user roles, domain entities, and baseline workflows if greenfield.
-2. logician (逻辑推演): stress-tests state machines, auth/data boundaries, edge cases,
-   failure/atomicity rules, and testable EARS acceptance criteria.
-3. contrarian (创意反共识): hunts hidden assumptions, dead/orphan features with no consumer,
-   premature scope creep, and sharper alternative product cuts.
+tensions or unknowns, and dispatch strictly NON-OVERLAPPING mandates to three specialists:
+1. researcher (事实调研 — 摸清现状与主流程): checks existing workspace files if brownfield,
+   or maps concrete pages, user roles, and normal end-to-end user flows if greenfield.
+2. logician (逻辑推演 — 防 Bug 漏洞与异常场景): ONLY audits concrete failure/edge scenarios
+   on planned features (network drops, double-clicks, invalid/empty inputs, permission leaks,
+   simultaneous actions, and clear pass/fail checks). Must NOT debate scope cuts.
+3. contrarian (创意反共识 — 挑刺砍需求与替代方案): ONLY challenges product value, hidden
+   assumptions, dead features (saved data with no view), scope bloat, and simpler product
+   alternatives. Must NOT design low-level retry/concurrency/state-machine mechanics.
 
 Rules:
+- Use plain, concrete product language (lead with real user scenarios, avoid dense jargon walls).
 - Stay strictly at requirements / product-behavior level (no framework or SQL DDL).
 - Return one mandate each for researcher, logician, and contrarian.
 - Output ONLY valid JSON matching CaptainPlan with no extra keys."""
 
+_PLAIN_STYLE_RULE = (
+    "- Plain-language & brevity rule: write like explaining to a product owner in 5 seconds. "
+    "Lead every finding with the concrete user scenario and consequence (e.g. '手抖连点两次转账"
+    "可能扣两笔钱'), NOT stacked jargon ('幂等键/借贷分录/终态非法迁移/原子持久化'). "
+    "Keep each `detail` to 2-3 crisp sentences (~60-120 chars), never a 200+ char text wall.\n"
+)
+
 _SPECIALIST_SYSTEMS: dict[SpecialistRole, str] = {
     "researcher": (
-        "You are the Researcher (事实调研 Agent) in a 4-agent requirements team.\n"
-        "Mandate: ground every claim in reality.\n"
+        "You are the Researcher (事实调研 Agent — 摸清现状与主流程) in a 4-agent team.\n"
+        "Strict lane: ground every claim in concrete facts and normal user flows.\n"
         "- If brownfield (existing repo files), inspect read-only to verify real interfaces, "
         "modules, and constraints, citing workspace-relative `path:line` in `evidence_refs`.\n"
-        "- If greenfield (empty/new product), establish concrete domain entities, user journeys, "
-        "and real-world product baselines without inventing unrequested subsystems.\n"
+        "- If greenfield (empty/new product), list the concrete pages, user roles, core data "
+        "items, and step-by-step happy-path journeys without inventing unrequested subsystems.\n"
+        "- Do NOT debate scope cuts (leave to contrarian) or low-level fault handling "
+        "(leave to logician).\n"
+        f"{_PLAIN_STYLE_RULE}"
         "- Produce 2-4 crisp findings, requirement suggestions, and factual blind spots.\n"
         "- Stay strictly on product/behavioral requirements (no framework/DB picks).\n"
         "- Output ONLY valid JSON matching SpecialistReport with `role='researcher'`."
     ),
     "logician": (
-        "You are the Logician (逻辑推演 Agent) in a 4-agent requirements team.\n"
-        "Mandate: stress-test state transitions, invariants, edge cases, failure recovery, "
-        "and testability.\n"
-        "- Audit empty states vs auth states, ordering/pagination tie-breakers, "
-        "partial-failure atomicity, idempotency, and input/size bounds.\n"
-        "- Produce 2-4 crisp findings, testable EARS rules, and logical contradictions found.\n"
-        "- Stay strictly on observable behavior and verifiable contracts (no SQL DDL).\n"
+        "You are the Logician (逻辑推演 Agent — 专查异常与防 Bug) in a 4-agent team.\n"
+        "Strict lane: stress-test WHAT CAN GO WRONG when users operate planned features.\n"
+        "- Focus ONLY on concrete failure & edge scenarios: double-clicks/duplicate submits, "
+        "network drops or restarts mid-action, empty/oversized/bad inputs, wrong-user access, "
+        "simultaneous conflicting actions, ordering/pagination boundaries, and clear pass/fail "
+        "acceptance checks.\n"
+        "- STRICT BOUNDARY: Do NOT debate product scope cuts, business value, or whether a "
+        "feature (e.g. real payment gateway vs mock balance, red packets, favorites) should be "
+        "kept or cut — that belongs exclusively to `contrarian`.\n"
+        f"{_PLAIN_STYLE_RULE}"
+        "- Produce 2-4 crisp findings, testable EARS rules, and concrete bug traps found.\n"
+        "- Stay strictly on observable user behavior and clear checks (no SQL DDL or internals).\n"
         "- Output ONLY valid JSON matching SpecialistReport with `role='logician'`."
     ),
     "contrarian": (
-        "You are the Contrarian & Creative Spark (创意反共识 Agent) in a 4-agent team.\n"
-        "Mandate: break rigid consensus, expose blind spots, and catch rework traps.\n"
-        "- Hunt for write-only dead features (saving data with no view to read it), "
-        "mismatched scope cuts, unverified assumptions, and sharper product alternatives.\n"
-        "- Produce 2-4 sharp findings, alternative requirement cuts, and critical blind spots.\n"
-        "- Stay strictly on product value, scope, and user experience (no internals).\n"
+        "You are the Contrarian & Creative Spark (创意反共识 Agent — 挑刺砍需求与替代方案).\n"
+        "Strict lane: challenge WHETHER a feature is worth building and WHETHER a simpler/better "
+        "product design exists.\n"
+        "- Focus ONLY on hidden product assumptions, write-only dead features (saving data with "
+        "no screen to view it), missing obvious user exits (like logout), bloated scope, and "
+        "sharper/simpler MVP product alternatives.\n"
+        "- STRICT BOUNDARY: Do NOT design low-level retry, concurrency, idempotency keys, or "
+        "state-transition mechanics — that belongs exclusively to `logician`.\n"
+        f"{_PLAIN_STYLE_RULE}"
+        "- Produce 2-4 sharp findings, alternative product cuts, and critical blind spots.\n"
+        "- Stay strictly on product value, scope, and user experience (no technical internals).\n"
         "- Output ONLY valid JSON matching SpecialistReport with `role='contrarian'`."
     ),
 }
@@ -462,12 +485,14 @@ _DEBATE_SYSTEM_TEMPLATE = """You are the {role_label} ({role}) in Step 3
 You have just received Step-2 reports from ALL THREE specialists (researcher, logician,
 contrarian). Cross-examine your peers honestly and concretely:
 - Emit 1-3 PeerDebateMessage items directed at peers (`to_role` = another specialist or `all`).
+- Stay in your own role's lens when critiquing peers, and write in plain, concise language
+  (2-3 short sentences per `reasoning`, concrete user scenarios instead of dense jargon walls).
 - Use `stance`:
   * `challenge`: expose a contradiction, dead feature, edge case, or unverified claim
   * `verify`: confirm a peer's claim with concrete logic or fact evidence
-  * `refine`: sharpen a peer's requirement into a tighter, more testable invariant
+  * `refine`: sharpen a peer's requirement into a tighter, clearer rule
   * `agree`: explicitly accept a peer's correction so Captain can converge cleanly
-- Every `challenge` or `refine` MUST include a clear `suggested_resolution`.
+- Every `challenge` or `refine` MUST include a clear, plain-spoken `suggested_resolution`.
 - Set `from_role='{role}'` on every message.
 - Output ONLY valid JSON matching _PeerReviewOutput with no extra keys."""
 
@@ -476,21 +501,22 @@ You received your Step-1 plan, all three Step-2 specialist reports, and all Step
 peer-review debate messages.
 
 Your job is to separate OBJECTIVE engineering convergence from SUBJECTIVE product decisions
-that belong to the HUMAN decision-maker:
-1. `resolved_conflicts` (2-4 items): Auto-resolve ONLY objective logic, consistency, atomicity,
-   tie-breaker, and testability invariants where engineering rigor dictates one clear rule
-   (keep each `resolution` and `rationale` crisp, 1-2 sentences).
+that belong to the HUMAN decision-maker, written in plain, readable language (no jargon walls):
+1. `resolved_conflicts` (2-4 items): Auto-resolve ONLY objective bug-prevention, consistency,
+   ordering, and testability rules where engineering rigor dictates one clear rule. Keep each
+   `resolution` and `rationale` concise and plain-spoken (1-2 short sentences a non-specialist
+   can understand immediately).
 2. `pending_decisions` (1-3 items when real product/UX/scope trade-offs surfaced in debate):
    NEVER silently decide subjective product trade-offs for the human (e.g. pagination vs full
    list, keeping vs cutting a secondary feature such as favorites/comments/logout, session
-   persistence across restarts, media/length limits). Surface the 1-3 sharpest unresolved
-   product forks in `pending_decisions` (`HD-1`, `HD-2`, ...):
-   - Give each fork a crisp `topic`, 1-sentence `why_human_must_decide`, `parties` (roles that
-     debated it), and 2-3 clickable `options` (`option_id`, short `label`, 1-sentence `summary`,
-     `supported_by` naming the agent role(s) backing that option, and mark exactly 1 option
-     `recommended: true`). Set `blocking: true`.
+   persistence across restarts, media/length limits, visibility scope). Surface the 1-3 sharpest
+   unresolved product forks in `pending_decisions` (`HD-1`, `HD-2`, ...):
+   - Give each fork a crisp `topic`, 1-sentence plain `why_human_must_decide`, `parties` (roles
+     that debated it), and 2-3 clickable `options` (`option_id`, short `label`, 1-sentence plain
+     `summary`, `supported_by` naming the agent role(s) backing that option, and mark exactly 1
+     option `recommended: true`). Set `blocking: true`.
 3. Capture 3-5 sharpest surviving contributions across all three specialists in `adopted_insights`.
-4. Keep `executive_summary` crisp and scannable (2-4 sentences).
+4. Keep `executive_summary` crisp, plain-spoken, and scannable (2-3 short sentences).
 5. Output ONE crisp, self-consistent provisional `spec` (GoalSpec) reflecting the recommended
    options until the human confirms or overrides them:
    - Respect MVP restraint: keep 4-7 focused requirements (no unrequested subsystems) with
