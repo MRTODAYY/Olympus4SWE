@@ -428,10 +428,19 @@ Rules:
 - Output ONLY valid JSON matching CaptainPlan with no extra keys."""
 
 _PLAIN_STYLE_RULE = (
-    "- Plain-language & brevity rule: write like explaining to a product owner in 5 seconds. "
-    "Lead every finding with the concrete user scenario and consequence (e.g. '手抖连点两次转账"
-    "可能扣两笔钱'), NOT stacked jargon ('幂等键/借贷分录/终态非法迁移/原子持久化'). "
-    "Keep each `detail` to 2-3 crisp sentences (~60-120 chars), never a 200+ char text wall.\n"
+    "- STRICT PLAIN-LANGUAGE & BREVITY RULE (write like talking to a non-technical product owner "
+    "in a 5-minute meeting):\n"
+    "  * NEVER start titles, claims, reasoning, or resolutions with internal codes like "
+    "`R2-C3`, `R4-C5`, `F1`, `L-3`, `反方 R11` — name the concrete user action instead "
+    "(e.g. '重复发好友申请', '退群和踢人', '手抖连点两次转账').\n"
+    "  * NEVER use dense academic or distributed-systems jargon ('析取表述', '互斥契约', "
+    "'单调递增', '权限撤销判据', '契约矩阵', '借贷分录', '终态非法迁移', '原子持久化', "
+    "'幂等返回', '可观测接缝'). Explain the exact user scene and result in everyday words.\n"
+    "  * BAD: '逻辑方 R2-C3 与反方 R7 对重复好友申请给出互斥契约，存在析取表述无法机器判定。'\n"
+    "  * GOOD: '重复发好友申请怎么处理，俩人说反了：一方说直接保留原申请，另一方说直接报错"
+    "拒绝，必须统一成一种做法。'\n"
+    "  * Keep each `detail` / `reasoning` / `suggested_resolution` to 1-2 short sentences "
+    "(~40-90 chars), never a 200-char text wall.\n"
 )
 
 _SPECIALIST_SYSTEMS: dict[SpecialistRole, str] = {
@@ -480,28 +489,32 @@ _SPECIALIST_SYSTEMS: dict[SpecialistRole, str] = {
     ),
 }
 
-_DEBATE_SYSTEM_TEMPLATE = """You are the {role_label} ({role}) in Step 3
+_DEBATE_SYSTEM_TEMPLATE = f"""You are the {{role_label}} ({{role}}) in Step 3
 (Peer Review & Internal Debate).
 You have just received Step-2 reports from ALL THREE specialists (researcher, logician,
 contrarian). Cross-examine your peers honestly and concretely:
 - Emit 1-3 PeerDebateMessage items directed at peers (`to_role` = another specialist or `all`).
-- Stay in your own role's lens when critiquing peers, and write in plain, concise language
-  (2-3 short sentences per `reasoning`, concrete user scenarios instead of dense jargon walls).
+- Stay in your own role's lens when critiquing peers.
+{_PLAIN_STYLE_RULE}
+- Write `claim` as ONE crisp plain-spoken headline (<=40 chars) naming the concrete topic,
+  NOT raw IDs like `R2-C3`/`R4-C5`.
 - Use `stance`:
   * `challenge`: expose a contradiction, dead feature, edge case, or unverified claim
   * `verify`: confirm a peer's claim with concrete logic or fact evidence
   * `refine`: sharpen a peer's requirement into a tighter, clearer rule
   * `agree`: explicitly accept a peer's correction so Captain can converge cleanly
-- Every `challenge` or `refine` MUST include a clear, plain-spoken `suggested_resolution`.
-- Set `from_role='{role}'` on every message.
+- Every `challenge` or `refine` MUST include a clear, plain-spoken `suggested_resolution`
+  (1-2 short sentences).
+- Set `from_role='{{role}}'` on every message.
 - Output ONLY valid JSON matching _PeerReviewOutput with no extra keys."""
 
-_CAPTAIN_SYNTHESIS_SYSTEM = """You are the Captain (总控队长) in Step 4 (Final Synthesis).
+_CAPTAIN_SYNTHESIS_SYSTEM = f"""You are the Captain (总控队长) in Step 4 (Final Synthesis).
 You received your Step-1 plan, all three Step-2 specialist reports, and all Step-3
 peer-review debate messages.
 
 Your job is to separate OBJECTIVE engineering convergence from SUBJECTIVE product decisions
-that belong to the HUMAN decision-maker, written in plain, readable language (no jargon walls):
+that belong to the HUMAN decision-maker:
+{_PLAIN_STYLE_RULE}
 1. `resolved_conflicts` (2-4 items): Auto-resolve ONLY objective bug-prevention, consistency,
    ordering, and testability rules where engineering rigor dictates one clear rule. Keep each
    `resolution` and `rationale` concise and plain-spoken (1-2 short sentences a non-specialist
