@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -72,9 +72,16 @@ class _CaptainSynthesisOutput(StrictModel):
     spec: GoalSpec
 
 
+class _MergedConflictUpdate(StrictModel):
+    conflict_id: str = Field(min_length=1)
+    resolution: str = Field(min_length=1)
+    rationale: str = Field(default="")
+
+
 class _CaptainRulingOutput(StrictModel):
     executive_summary: str = Field(min_length=1)
     spec: GoalSpec
+    merged_conflicts: list[_MergedConflictUpdate] = Field(default_factory=list)
 
 
 def _mirror_pending_decisions(decisions: Sequence[HumanDecisionFork]) -> list[AmbiguityItem]:
@@ -508,7 +515,13 @@ Rules:
 3. Keep `spec` tight, self-consistent, and free of internal implementation paths or SQL DDL.
 4. Write a crisp 2-3 sentence `executive_summary` confirming how the human's rulings were
    applied to the finalized GoalSpec.
-5. Output ONLY valid JSON matching _CaptainRulingOutput with no extra keys."""
+5. For EVERY overridden conflict (`RC-*` / `CF-*`) listed below, do NOT blindly replace or drop
+   unaffected baseline clauses of the original resolution. Instead, integrate the human's change
+   into the original resolution (updating only the parts modified or contradicted by the human
+   while preserving unaffected clauses) and rewrite `rationale` so it aligns with the merged human
+   decision. Emit one item in `merged_conflicts` for each overridden `conflict_id` (and ONLY for
+   conflicts explicitly overridden by the human).
+6. Output ONLY valid JSON matching _CaptainRulingOutput with no extra keys."""
 
 _ROLE_LABELS: dict[FourAgentRole, str] = {
     "captain": "总控队长 Agent",
@@ -1036,6 +1049,7 @@ class PreparedFourAgentRuling:
     updated_conflicts: list[ResolvedConflict]
     historical_ruling_lines: list[str]
     ruling_lines: list[str]
+    overridden_conflict_ids: frozenset[str] = field(default_factory=frozenset)
 
 
 def is_four_agent_fast_ruling_payload(
@@ -1262,19 +1276,30 @@ def validate_four_agent_ruling_request(
                 )
 
     updated_conflicts: list[ResolvedConflict] = []
+    overridden_ids: set[str] = set()
     for conflict in latest.resolved_conflicts:
         if conflict.conflict_id in conflict_overrides:
             override_text = conflict_overrides[conflict.conflict_id]
+            overridden_ids.add(conflict.conflict_id)
+            orig_res = conflict.resolution.strip()
+            fallback_resolution = (
+                f"{orig_res}；人工改判调整：{override_text}" if orig_res else override_text
+            )
             updated_conflicts.append(
                 conflict.model_copy(
                     update={
-                        "resolution": f"[人工改判] {override_text}",
+                        "resolution": fallback_resolution,
                         "overridden_by_human": True,
                     }
                 )
             )
+            orig_rationale = conflict.rationale.strip()
             ruling_lines.append(
-                f"- [{conflict.conflict_id}] {conflict.topic} => 人工改判：{override_text}"
+                f"- [{conflict.conflict_id}] {conflict.topic}\n"
+                f"  * 原裁决：{orig_res}\n"
+                f"  * 原依据：{orig_rationale}\n"
+                "  * 人工改判指示（须融入原裁决，仅改写受影响部分、保留未受影响条款并更新依据）："
+                f"{override_text}"
             )
         else:
             updated_conflicts.append(conflict)
@@ -1293,6 +1318,7 @@ def validate_four_agent_ruling_request(
         updated_conflicts=updated_conflicts,
         historical_ruling_lines=historical_ruling_lines,
         ruling_lines=ruling_lines,
+        overridden_conflict_ids=frozenset(overridden_ids),
     )
 
 
@@ -1382,6 +1408,15 @@ def apply_four_agent_human_ruling(
             if plan_ruling.historical_ruling_lines
             else ""
         )
+        override_merge_note = (
+            "For every overridden conflict ID "
+            f"({', '.join(sorted(plan_ruling.overridden_conflict_ids))}), emit a matching item in "
+            "`merged_conflicts` that weaves the human's adjustment into the original resolution "
+            "while preserving unaffected clauses, and update `rationale` to match "
+            "the merged ruling.\n"
+            if plan_ruling.overridden_conflict_ids
+            else ""
+        )
         ruling_prompt = (
             f"Raw user goal:\n{raw_goal.strip()}\n\n"
             f"Current provisional GoalSpec (v{spec.version}):\n{spec.model_dump_json(indent=2)}\n\n"
@@ -1392,6 +1427,7 @@ def apply_four_agent_human_ruling(
             f"historical locked decision. Preserve `spec_id` as '{spec.spec_id}', keep 4-7 "
             "focused MVP requirements with concise testable `ears_criteria`, and set "
             "`spec.open_ambiguities: []` and `spec.minority_notes: []`.\n"
+            f"{override_merge_note}"
             f"Return ONLY JSON matching _CaptainRulingOutput:\n{ruling_schema}"
         )
 
@@ -1527,10 +1563,29 @@ def apply_four_agent_human_ruling(
             }
         )
 
+        merged_by_id = {
+            item.conflict_id.strip(): item
+            for item in ruling_out.merged_conflicts
+            if item.conflict_id.strip() in plan_ruling.overridden_conflict_ids
+        }
+        final_conflicts: list[ResolvedConflict] = []
+        for cf in updated_conflicts:
+            merged_item = merged_by_id.get(cf.conflict_id)
+            if merged_item is not None:
+                update_fields: dict[str, Any] = {
+                    "resolution": merged_item.resolution.strip(),
+                    "overridden_by_human": True,
+                }
+                if merged_item.rationale.strip():
+                    update_fields["rationale"] = merged_item.rationale.strip()
+                final_conflicts.append(cf.model_copy(update=update_fields))
+            else:
+                final_conflicts.append(cf)
+
         updated_round = latest.model_copy(
             update={
                 "executive_summary": ruling_out.executive_summary,
-                "resolved_conflicts": updated_conflicts,
+                "resolved_conflicts": final_conflicts,
                 "pending_decisions": updated_decisions,
                 "spec_version": final_spec.version,
             }

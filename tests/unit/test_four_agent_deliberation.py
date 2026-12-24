@@ -1129,3 +1129,120 @@ def test_four_agent_forces_pending_decisions_blocking_true(tmp_path: Path) -> No
     summary = stage.load_deliberation_summary(rid)
     assert summary is not None and summary.four_agent is not None
     assert summary.four_agent.rounds[0].pending_decisions[0].blocking is True
+
+
+def test_four_agent_conflict_override_merges_into_resolution_instead_of_overwriting(
+    tmp_path: Path,
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="改判融入原裁决而非覆盖", workflow_name="deliberative_blueprint")
+    base = _four_agent_responder(with_pending_decision=False)
+    emit_merged = True
+
+    def merging_responder(
+        msgs: Sequence[pb.ChatMessage], tools: Sequence[pb.ToolSpec]
+    ) -> pb.LLMResponse:
+        resp = base(msgs, tools)
+        sys_txt = msgs[0].content if msgs else ""
+        if "Step 4 (Final Synthesis)" in sys_txt:
+            payload = json.loads(resp.content)
+            payload["resolved_conflicts"] = [
+                {
+                    "conflict_id": "RC-1",
+                    "topic": "金额表示、幂等作用域与账本守恒口径",
+                    "parties": ["researcher", "logician", "contrarian"],
+                    "resolution": (
+                        "金额使用整数分、上限10万；幂等键按用户与类型隔离；余额等于分录汇总"
+                    ),
+                    "rationale": "消除浮点误差与账本偏差",
+                },
+                {
+                    "conflict_id": "RC-2",
+                    "topic": "失败请求不落库",
+                    "parties": ["logician"],
+                    "resolution": "余额不足前置返回400且不写入分录",
+                    "rationale": "确保失败无副作用",
+                },
+            ]
+            return pb.LLMResponse(content=json.dumps(payload, ensure_ascii=False))
+        if "applying authoritative HUMAN rulings" in sys_txt:
+            payload = json.loads(resp.content)
+            if emit_merged:
+                payload["merged_conflicts"] = [
+                    {
+                        "conflict_id": "RC-1",
+                        "resolution": (
+                            "金额支持两位小数且上限提升至1亿元（按人工改判）；"
+                            "幂等键按用户与类型隔离；余额等于分录汇总"
+                        ),
+                        "rationale": "按人工改判支持小数与1亿上限，同时保留幂等隔离与账本守恒底线",
+                    },
+                    {
+                        "conflict_id": "RC-2",
+                        "resolution": "未经授权篡改的RC-2",
+                        "rationale": "不应生效",
+                    },
+                ]
+            return pb.LLMResponse(content=json.dumps(payload, ensure_ascii=False))
+        return resp
+
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=merging_responder),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    _seed_spec(store, rid, "做一个记账钱包")
+    s1 = stage.run_four_agent_deliberation(
+        run_id=rid, raw_goal="做一个记账钱包", workspace_mode="greenfield"
+    )
+
+    # 1. LLM returns merged_conflicts: integrates human override while retaining unaffected clauses
+    # and strictly ignores unauthorized edits to non-overridden RC-2.
+    s2 = stage.apply_four_agent_ruling(
+        run_id=rid,
+        raw_goal="做一个记账钱包",
+        target_id="RC-1",
+        message=json.dumps(
+            {
+                "round_index": 0,
+                "spec_hash": s1.content_hash,
+                "conflict_id": "RC-1",
+                "override": "金额加小数，我要一个亿",
+            },
+            ensure_ascii=False,
+        ),
+    )
+    summary_merged = stage.load_deliberation_summary(rid)
+    assert summary_merged is not None and summary_merged.four_agent is not None
+    rc1, rc2 = summary_merged.four_agent.rounds[0].resolved_conflicts
+    assert rc1.overridden_by_human is True
+    assert "两位小数" in rc1.resolution and "1亿元" in rc1.resolution
+    assert "幂等键按用户与类型隔离" in rc1.resolution
+    assert "余额等于分录汇总" in rc1.resolution
+    assert "1亿上限" in rc1.rationale
+    assert rc2.overridden_by_human is False
+    assert rc2.resolution == "余额不足前置返回400且不写入分录"
+
+    # 2. Fallback when LLM omits merged_conflicts: still preserves original clauses + override.
+    emit_merged = False
+    stage.apply_four_agent_ruling(
+        run_id=rid,
+        raw_goal="做一个记账钱包",
+        target_id="RC-2",
+        message=json.dumps(
+            {
+                "round_index": 0,
+                "spec_hash": s2.content_hash,
+                "conflict_id": "RC-2",
+                "override": "同时记录审计日志",
+            },
+            ensure_ascii=False,
+        ),
+    )
+    summary_fb = stage.load_deliberation_summary(rid)
+    assert summary_fb is not None and summary_fb.four_agent is not None
+    rc2_after = summary_fb.four_agent.rounds[0].resolved_conflicts[1]
+    assert rc2_after.overridden_by_human is True
+    assert "余额不足前置返回400且不写入分录" in rc2_after.resolution
+    assert "同时记录审计日志" in rc2_after.resolution
