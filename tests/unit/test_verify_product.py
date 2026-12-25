@@ -730,3 +730,103 @@ ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
     )
     assert bad_res.passed is False
     assert any("422" in f for f in bad_res.failures)
+
+
+def test_web_app_linked_assets_pass_valid_and_reject_404_or_html_fallback(
+    tmp_path: Path,
+) -> None:
+    def _asset_server(mode: str) -> str:
+        return f"""
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ["PORT"])
+MODE = {mode!r}
+HTML = (
+    b'<!doctype html><html><head>'
+    b'<link rel="stylesheet" href="/core/styles.css">'
+    b'<link rel="stylesheet" href="https://cdn.example.com/external.css">'
+    b'</head><body><h1>App</h1>'
+    b'<script type="module" src="/core/app.js"></script>'
+    b'<script src="data:text/javascript,void(0)"></script>'
+    b'</body></html>'
+)
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            code, ctype, body = 200, "text/html; charset=utf-8", HTML
+        elif self.path == "/core/styles.css":
+            if MODE == "html_fallback":
+                code, ctype, body = 200, "text/html; charset=utf-8", HTML
+            else:
+                code, ctype, body = 200, "text/css; charset=utf-8", b"body {{ margin: 0; }}"
+        elif self.path == "/core/app.js":
+            if MODE == "missing_js":
+                code, ctype, body = 404, "text/plain", b"Not Found"
+            else:
+                code, ctype, body = 200, "text/javascript", b"console.log('ok');"
+        else:
+            code, ctype, body = 404, "text/plain", b"Not Found"
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args): pass
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+"""
+
+    # 1. Valid local CSS + JS (external CDN & data: URI safely ignored) -> passes.
+    ok_dir = tmp_path / "assets_ok"
+    ok_dir.mkdir()
+    ws_ok, _ = _paths(ok_dir)
+    (ws_ok / "app.py").write_text(_asset_server("ok"), encoding="utf-8")
+    ok_res = _verify(ok_dir, kind=DeliverableKind.WEB_APP)
+    assert ok_res.passed is True, ok_res.failures
+    assert any(
+        c["name"] == "web-assets-1" and c["status"] == "passed" and "2 linked" in c["detail"]
+        for c in ok_res.checks
+    )
+
+    # 2. Missing local <script src="/core/app.js"> (404) -> fails loud on web-assets-1.
+    miss_dir = tmp_path / "assets_404"
+    miss_dir.mkdir()
+    ws_miss, _ = _paths(miss_dir)
+    (ws_miss / "app.py").write_text(_asset_server("missing_js"), encoding="utf-8")
+    miss_res = _verify(miss_dir, kind=DeliverableKind.WEB_APP)
+    assert miss_res.passed is False
+    assert any(c["name"] == "web-assets-1" and c["status"] == "failed" for c in miss_res.checks)
+    assert any("/core/app.js" in f and "404" in f for f in miss_res.failures)
+
+    # 3. SPA HTML fallback returned for /core/styles.css -> fails loud on web-assets-1.
+    spa_dir = tmp_path / "assets_html_fallback"
+    spa_dir.mkdir()
+    ws_spa, _ = _paths(spa_dir)
+    (ws_spa / "app.py").write_text(_asset_server("html_fallback"), encoding="utf-8")
+    spa_res = _verify(spa_dir, kind=DeliverableKind.WEB_APP)
+    assert spa_res.passed is False
+    assert any(c["name"] == "web-assets-1" and c["status"] == "failed" for c in spa_res.checks)
+    assert any("/core/styles.css" in f and "HTML" in f for f in spa_res.failures)
+
+
+def test_web_app_browser_render_uncaught_js_error_fails_product_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from olympus.stages import verify_product as vp
+
+    ws, _ = _paths(tmp_path)
+    _write_web_app(ws, status=200)
+
+    def _fake_probe(url: str, shot_path: Path) -> tuple[str | None, list[str]]:
+        del url
+        shot_path.parent.mkdir(parents=True, exist_ok=True)
+        shot_path.write_bytes(b"fake-png")
+        return str(shot_path), ["ReferenceError: appShell is not defined"]
+
+    monkeypatch.setattr(vp, "_probe_browser_render", _fake_probe)
+    result = _verify(tmp_path, kind=DeliverableKind.WEB_APP)
+    assert result.passed is False
+    assert any(c["name"] == "browser-render" and c["status"] == "failed" for c in result.checks)
+    assert any("ReferenceError: appShell is not defined" in f for f in result.failures)

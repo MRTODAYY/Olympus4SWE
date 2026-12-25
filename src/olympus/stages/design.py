@@ -130,7 +130,13 @@ Rules:
 13. Honor every resolved `open_ambiguities` answer and the declared `deliverable_kind` /
     `observable_surfaces`: when `deliverable_kind='web_app'`, at least one module MUST own a
     user-facing web UI surface in its `target_paths` (served entrypoint, page, or static
-    asset); never design backend-only modules for a `web_app`.
+    asset); never design backend-only modules for a `web_app`. For multi-capability `web_app`
+    products, define a cohesive App Shell architecture in the UI module's responsibility and
+    interfaces: concrete workspace layout regions matching the domain (e.g., navigation rail,
+    sidebar list, main workspace canvas, and modal/drawer for creation or settings — NEVER a
+    vertical stack of disconnected forms), shared design tokens/styles, and a lightweight
+    shared client state/event bus (`emit`/`on`/`navigate`) so mutations in one view immediately
+    refresh sibling views without duplicating lists or exposing raw internal IDs in primary UI.
 14. Output ONLY a single JSON object conforming to DesignSpec (no $comment/$schema/extra keys)."""
 
 

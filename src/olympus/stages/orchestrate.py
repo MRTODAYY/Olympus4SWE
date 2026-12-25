@@ -160,7 +160,11 @@ Rules:
    instead of broad `pkill -f`.
 7. Do NOT claim completion without verified tool outputs. If prior review findings are provided,
    fix every Important finding before concluding. Once all acceptance checks pass cleanly, stop
-   iterating and deliver your final summary immediately instead of over-polishing."""
+   iterating and deliver your final summary immediately instead of over-polishing.
+8. When implementing a `web_app` UI, follow the App Shell's named layout slots, shared CSS tokens,
+   and shared client state/event bus: emit/subscribe to change events so mutations immediately
+   update sibling panels, avoid duplicating entity lists across sections, and display human-
+   readable labels instead of raw internal IDs."""
 
 _REVIEWER_SYSTEM_PROMPT = """You are the cold-start Independent Verifier (Argus) of Olympus4SWE.
 You have ZERO prior conversation history with the implementer. You are strictly read-only: inspect,
@@ -213,9 +217,11 @@ Two-axis rules:
    finding as `severity="nit"` prose instead of inventing an unproven blocker.
 3. Chronos deterministically re-runs every Axis A `important` `repro_command` and drops any finding
    whose command exits 0 (disproven), is missing, times out, or hits a broken probe.
-4. The runtime product verification report in the prompt is authoritative for boot, primary-surface
-   and restart health: never re-report a failure it already proved, and never claim a surface works
-   when its report says otherwise.
+4. The runtime product verification report in the prompt is authoritative for boot, primary-surface,
+   linked-asset, and restart health: never re-report a failure it already proved, and never claim a
+   surface works when its report says otherwise. For `web_app` deliveries, also audit composed UI
+   coherence across slices (broken cross-panel state refresh after mutations, broken static module
+   imports, or disconnected feature views that break GoalSpec user journeys).
 5. Classify each non-standards finding strictly as 'important' (blocks pass), 'nit', or
    'pre_existing'. Set passed=false whenever an 'important' Axis A defect exists; set passed=true
    only if the delivered product genuinely satisfies the full GoalSpec.
@@ -794,23 +800,32 @@ Vertical tracer-bullet decomposition (topology={topology}):
   seam named by GoalSpec.test_seams or observable_surfaces, with an executable
   kind='command' seam check. When downstream vertical slices will follow, Slice 1 MUST
   establish thin runtime auto-discovery extension seams matching the deliverable kind and
-  constraints (for example, a subcommand/handler registry for a CLI or library, or a route
-  registry plus runtime-loaded feature assets for a web app) so parallel downstream slices
-  NEVER need to edit shared entrypoint files.
+  constraints (for a CLI or library, a subcommand/handler registry; for a web app, a cohesive
+  App Shell with named layout slots such as navigation/sidebar/main-view/modal, shared design
+  tokens and component classes, client view switching, and a shared client state/event bus
+  supporting emit/on/navigate — NEVER a narrow single-column page that blindly stacks feature
+  `<section>` forms from top to bottom) so parallel downstream slices NEVER need to edit shared
+  entrypoint files.
 - Slices 2..N (kind='implement', role='engineer') are independent vertical user stories:
   each delivers ONE cohesive end-to-end capability (its own core logic, matching surface
-  files for the deliverable kind, and its own executable kind='command' seam test).
-  Sub-scope write_scope into strictly disjoint per-feature files or subdirs inside
-  DesignSpec directories; never hand the same whole top-level package or surface directory
+  files for the deliverable kind, and its own executable kind='command' seam test). For a
+  web app, each slice registers into its assigned App Shell navigation tab, named layout slot,
+  or modal drawer using the shell's shared styles, and emits/subscribes to shared state-change
+  events so mutations immediately refresh sibling views without duplicating lists or displaying
+  raw internal IDs. Sub-scope write_scope into strictly disjoint per-feature files or subdirs
+  inside DesignSpec directories; never hand the same whole top-level package or surface directory
   to two parallel slices.
 - Declare depends_on whenever slice B reads or computes over data slice A produces
   (engagement-weighted ranking depends on engagement, a following feed depends on the
   follow graph), and keep slices parallel whenever they only need Slice 1's base skeleton
   (a follow graph only needs users).
-- Add a final kind='integrate' task (role='engineer') depending on the parallel slices ONLY
-  when cross-slice wiring or full-app E2E/surface verification is needed; it MAY include
-  shared shell or entrypoint files as a wiring fallback, while every upstream slice still
-  carries its own passing kind='command' check.
+- Add a final kind='integrate' task (role='engineer') depending on the parallel slices when
+  cross-slice wiring, full-app E2E/surface verification, or multi-slice web UI cohesion is
+  needed. For multi-slice web apps (>= 2 UI slices), ALWAYS include this final integrate task
+  with the shared App Shell files (`index.html`, shell JS/CSS) in its write_scope so it
+  verifies and polishes unified workspace layout, visual consistency, and live cross-panel
+  state synchronization while every upstream slice still carries its own passing kind='command'
+  check.
 - NEVER slice horizontally: no models/schema-only wave, no backend-only wave followed by a
   monolithic all-UI wave, and no bulk test-only deferral.
 - NEVER emit duplicate identical kind='command' checks on the same task.
