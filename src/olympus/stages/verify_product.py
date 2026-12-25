@@ -107,9 +107,9 @@ _NODE_ENTRY_EXTS = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts"})
 _JS_COMMENT_OR_STRING_RE = re.compile(
     r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/'
 )
-_NODE_SERVER_SIGNAL_RE = re.compile(
-    r"\b(?:createServer|createSecureServer|express|fastify|Hono|Koa)\s*\("
-    r"|\bBun\.serve\s*\(|\.\s*listen\s*\("
+_NODE_SERVER_SIGNAL_RE = re.compile(r"(?:\.\s*listen|\b(?:Bun|Deno)\.serve)\s*\(")
+_NODE_ELECTRON_IMPORT_RE = re.compile(
+    r"""\brequire\s*\(\s*['"]electron['"]\s*\)|\bfrom\s+['"]electron['"]"""
 )
 _NODE_MAIN_GUARD_RE = re.compile(r"\b(?:process\.argv|isMain|require\.main)\b|\.\s*listen\s*\(")
 _PYTHON_SERVER_SIGNAL_RE = re.compile(
@@ -274,7 +274,10 @@ def _discover_nested_server_command(workspace: Path, *, node: str | None) -> _Se
                 cmd = _node_entrypoint(rel, node=node)
                 if cmd is None:
                     continue
-                stripped = _strip_js_comments_and_strings(_read_text(path, max_bytes=64 * 1024))
+                raw_js = _read_text(path, max_bytes=64 * 1024)
+                if _NODE_ELECTRON_IMPORT_RE.search(raw_js):
+                    continue
+                stripped = _strip_js_comments_and_strings(raw_js)
                 if not _NODE_SERVER_SIGNAL_RE.search(stripped):
                     continue
                 main_rank = 0 if _NODE_MAIN_GUARD_RE.search(stripped) else 1
@@ -364,6 +367,8 @@ def _discover_server_command(workspace: Path) -> _ServerCommand | None:
     for entry in _ROOT_NODE_ENTRIES:
         candidate = workspace / entry
         if candidate.is_file() and not candidate.is_symlink():
+            if _NODE_ELECTRON_IMPORT_RE.search(_read_text(candidate, max_bytes=16 * 1024)):
+                continue
             cmd = _node_entrypoint(entry, node=node)
             if cmd is not None:
                 return cmd

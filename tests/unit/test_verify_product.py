@@ -874,11 +874,16 @@ def test_discover_server_command_handles_ts_mjs_nested_and_ignores_barrels(
     tsx_cmd = vp._discover_server_command(ws_ts)
     assert tsx_cmd is not None and tsx_cmd.argv == ("/usr/bin/tsx", "src/platform/main.ts")
 
-    # 3. Pure library / comment-only files under src/ must NOT trigger false discovery.
+    # 3. Pure library, comment-only, and stub factory files must NOT trigger false discovery.
     ws_lib = tmp_path / "lib_only"
     (ws_lib / "src" / "lib").mkdir(parents=True)
     (ws_lib / "src" / "lib" / "index.ts").write_text(
         "// createServer().listen(3000)\nconst doc = 'createServer().listen(3000)';\n",
+        encoding="utf-8",
+    )
+    (ws_lib / "services" / "api" / "src").mkdir(parents=True)
+    (ws_lib / "services" / "api" / "src" / "server.mjs").write_text(
+        "export function createServer() { return {}; }\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(vp, "_node_supports_strip_types", lambda _bin: True)
