@@ -137,6 +137,9 @@ Rules:
     vertical stack of disconnected forms), shared design tokens/styles, and a lightweight
     shared client state/event bus (`emit`/`on`/`navigate`) so mutations in one view immediately
     refresh sibling views without duplicating lists or exposing raw internal IDs in primary UI.
+    For `web_app` and `rest_api`, also include the runnable server entrypoint file (such as
+    `package.json` with a `start` script, `run.sh`, `app.py`/`server.js`, or a runnable
+    `src/**/main.{ts,mjs,js,py}` binding `HOST`/`PORT`) inside the owning module's `target_paths`.
 14. Output ONLY a single JSON object conforming to DesignSpec (no $comment/$schema/extra keys)."""
 
 
