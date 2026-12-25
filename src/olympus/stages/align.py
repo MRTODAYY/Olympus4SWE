@@ -1212,6 +1212,11 @@ class AlignStage:
 
         spec = draft.model_copy(update={"status": SpecStatus.AWAITING_HUMAN})
         delib_summary: DeliberationSummary | None = None
+        if not enable_critique:
+            # The proposer runs before any critique/deliberation stage; strip any
+            # self-authored minority_notes so phantom critique blockers cannot
+            # block pre-deliberation clarification or bypass critic routing.
+            spec = spec.model_copy(update={"minority_notes": []})
         if enable_critique:
             mid = self.store.get_run(run_id)
             mid_events = self.store.list_events(run_id)

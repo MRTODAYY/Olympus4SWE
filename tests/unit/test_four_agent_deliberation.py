@@ -1386,3 +1386,69 @@ def test_four_agent_parallel_deadline_does_not_block_on_sibling_error() -> None:
         assert elapsed < 1.5
     finally:
         release.set()
+
+
+def test_align_without_critique_strips_phantom_minority_notes_before_critic(
+    tmp_path: Path,
+) -> None:
+    store = RunStore(tmp_path / "olympus.db")
+    rid = store.create_run(title="赛车小游戏", workflow_name="deliberative_blueprint")
+
+    def proposer_with_phantom_note(
+        msgs: Sequence[pb.ChatMessage], tools: Sequence[pb.ToolSpec]
+    ) -> pb.LLMResponse:
+        del msgs, tools
+        payload = {
+            "spec_id": "SPEC-RACE-1",
+            "version": 1,
+            "goal": "做一款页面赛车小游戏。",
+            "deliverable_kind": "web_app",
+            "requirements": [
+                {
+                    "id": "REQ-1",
+                    "description": "玩家打开页面即可开始赛车游戏并操控车辆移动。",
+                    "acceptance_criteria": [
+                        "WHEN 玩家打开首页并点击开始 THE SYSTEM SHALL 启动赛道画面并响应方向键"
+                    ],
+                }
+            ],
+            "open_ambiguities": [
+                {
+                    "id": "AMB-1",
+                    "question": "游戏采用哪种视角？",
+                    "impact": "决定渲染与操控方式",
+                    "options": ["俯视 2D", "伪 3D 第三人称"],
+                    "default_assumption": "俯视 2D",
+                    "blocking": True,
+                    "answer": None,
+                }
+            ],
+            "minority_notes": [
+                {
+                    "id": "NOTE-1",
+                    "perspective": "product",
+                    "severity": "blocking",
+                    "summary": "原始目标缺少视角与规则定义",
+                    "evidence_refs": ["Raw user goal"],
+                    "resolved": False,
+                    "resolution_note": None,
+                }
+            ],
+            "status": "awaiting_human",
+        }
+        return pb.LLMResponse(content=json.dumps(payload, ensure_ascii=False))
+
+    stage = AlignStage(
+        store=store,
+        provider=pb.MockLLMProvider(responder=proposer_with_phantom_note),
+        workspace_root=tmp_path,
+        trace_dir=tmp_path / "runs",
+    )
+    spec = stage.propose_spec(
+        run_id=rid,
+        raw_goal="做一款页面赛车小游戏",
+        enable_critique=False,
+        strict_canonical=False,
+    )
+    assert spec.minority_notes == []
+    assert spec.unresolved_blockers() == ["ambiguity:AMB-1"]

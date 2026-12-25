@@ -408,10 +408,14 @@ def _node_align(state: dict[str, Any], params: Mapping[str, Any]) -> dict[str, A
     )
     if bool(params.get("auto_approve", False)) and not spec.unresolved_blockers():
         spec = stage.confirm_spec(run_id=run_id, approver=runtime.approver)
+    has_blocking_ambiguities = any(
+        item.blocking and not (item.answer or "").strip()
+        for item in spec.open_ambiguities
+    )
     if (
         bool(params.get("pause_on_blockers", False))
         and not _gate_auto(runtime)
-        and spec.unresolved_blockers()
+        and has_blocking_ambiguities
     ):
         raise GraphPaused(
             str(params.get("_node_name") or "align"),
