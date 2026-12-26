@@ -250,6 +250,147 @@
         "title": "AddOptionCommand",
         "type": "object"
       },
+      "AgentMandate": {
+        "additionalProperties": false,
+        "properties": {
+          "focus_questions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Focus Questions",
+            "type": "array"
+          },
+          "mission": {
+            "minLength": 1,
+            "title": "Mission",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "researcher",
+              "logician",
+              "contrarian"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "mission"
+        ],
+        "title": "AgentMandate",
+        "type": "object"
+      },
+      "AgentTurnMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "cached_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cached Tokens",
+            "type": "integer"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "duration_ms": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "output_tokens": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "decompose",
+              "investigate",
+              "debate",
+              "synthesize"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "captain",
+              "researcher",
+              "logician",
+              "contrarian"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "default": "completed",
+            "enum": [
+              "running",
+              "completed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "turn_id": {
+            "minLength": 1,
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id",
+          "phase",
+          "role"
+        ],
+        "title": "AgentTurnMetric",
+        "type": "object"
+      },
       "AmbiguityItem": {
         "additionalProperties": false,
         "properties": {
@@ -792,6 +933,35 @@
           "unknown_outcome_calls"
         ],
         "title": "BudgetSummary",
+        "type": "object"
+      },
+      "CaptainPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "key_tensions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Key Tensions",
+            "type": "array"
+          },
+          "mandates": {
+            "items": {
+              "$ref": "#/components/schemas/AgentMandate"
+            },
+            "title": "Mandates",
+            "type": "array"
+          },
+          "problem_framing": {
+            "minLength": 1,
+            "title": "Problem Framing",
+            "type": "string"
+          }
+        },
+        "required": [
+          "problem_framing"
+        ],
+        "title": "CaptainPlan",
         "type": "object"
       },
       "ChallengeResponse": {
@@ -2376,6 +2546,27 @@
             "title": "Code Conflicts",
             "type": "array"
           },
+          "corruption_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Corruption Error"
+          },
+          "four_agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FourAgentDeliberation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "interjections": {
             "items": {
               "$ref": "#/components/schemas/DeliberationInterjectionView"
@@ -3807,6 +3998,132 @@
         "title": "FilesystemBrowseResponse",
         "type": "object"
       },
+      "FourAgentDeliberation": {
+        "additionalProperties": false,
+        "properties": {
+          "active_phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "decompose",
+                  "investigate",
+                  "debate",
+                  "synthesize"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "type": "string"
+              }
+            ],
+            "default": "ready",
+            "title": "Active Phase"
+          },
+          "agent_runs": {
+            "items": {
+              "$ref": "#/components/schemas/AgentTurnMetric"
+            },
+            "title": "Agent Runs",
+            "type": "array"
+          },
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/FourAgentRound"
+            },
+            "title": "Rounds",
+            "type": "array"
+          }
+        },
+        "title": "FourAgentDeliberation",
+        "type": "object"
+      },
+      "FourAgentRound": {
+        "additionalProperties": false,
+        "properties": {
+          "adopted_insights": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Adopted Insights",
+            "type": "array"
+          },
+          "debate_messages": {
+            "items": {
+              "$ref": "#/components/schemas/PeerDebateMessage"
+            },
+            "title": "Debate Messages",
+            "type": "array"
+          },
+          "executive_summary": {
+            "minLength": 1,
+            "title": "Executive Summary",
+            "type": "string"
+          },
+          "pending_decisions": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionFork"
+            },
+            "title": "Pending Decisions",
+            "type": "array"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/CaptainPlan"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/SpecialistReport"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "resolved_conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedConflict"
+            },
+            "title": "Resolved Conflicts",
+            "type": "array"
+          },
+          "round_index": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Round Index",
+            "type": "integer"
+          },
+          "shared_prefix_chars": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Shared Prefix Chars",
+            "type": "integer"
+          },
+          "spec_version": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Spec Version",
+            "type": "integer"
+          },
+          "trigger": {
+            "default": "initial",
+            "enum": [
+              "initial",
+              "human_followup"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "user_followup": {
+            "default": "",
+            "title": "User Followup",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan",
+          "executive_summary"
+        ],
+        "title": "FourAgentRound",
+        "type": "object"
+      },
       "GlobalInvariant": {
         "additionalProperties": false,
         "description": "Cross-cutting rule locked before parallel or sequential module implementation.",
@@ -4070,6 +4387,123 @@
           "actions"
         ],
         "title": "HitlBanner",
+        "type": "object"
+      },
+      "HumanDecisionFork": {
+        "additionalProperties": false,
+        "properties": {
+          "blocking": {
+            "default": true,
+            "title": "Blocking",
+            "type": "boolean"
+          },
+          "chosen_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Answer"
+          },
+          "chosen_option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chosen Option Id"
+          },
+          "decision_id": {
+            "minLength": 1,
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "parties": {
+            "items": {
+              "enum": [
+                "captain",
+                "researcher",
+                "logician",
+                "contrarian"
+              ],
+              "type": "string"
+            },
+            "title": "Parties",
+            "type": "array"
+          },
+          "topic": {
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
+          },
+          "why_human_must_decide": {
+            "default": "",
+            "title": "Why Human Must Decide",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id",
+          "topic"
+        ],
+        "title": "HumanDecisionFork",
+        "type": "object"
+      },
+      "HumanDecisionOption": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "option_id": {
+            "minLength": 1,
+            "title": "Option Id",
+            "type": "string"
+          },
+          "recommended": {
+            "default": false,
+            "title": "Recommended",
+            "type": "boolean"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "supported_by": {
+            "items": {
+              "enum": [
+                "captain",
+                "researcher",
+                "logician",
+                "contrarian"
+              ],
+              "type": "string"
+            },
+            "title": "Supported By",
+            "type": "array"
+          }
+        },
+        "required": [
+          "option_id",
+          "label"
+        ],
+        "title": "HumanDecisionOption",
         "type": "object"
       },
       "InterfaceContract": {
@@ -5271,6 +5705,70 @@
         "title": "PauseInfo",
         "type": "object"
       },
+      "PeerDebateMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "minLength": 1,
+            "title": "Claim",
+            "type": "string"
+          },
+          "from_role": {
+            "enum": [
+              "researcher",
+              "logician",
+              "contrarian"
+            ],
+            "title": "From Role",
+            "type": "string"
+          },
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "reasoning": {
+            "minLength": 1,
+            "title": "Reasoning",
+            "type": "string"
+          },
+          "stance": {
+            "enum": [
+              "challenge",
+              "verify",
+              "refine",
+              "agree"
+            ],
+            "title": "Stance",
+            "type": "string"
+          },
+          "suggested_resolution": {
+            "default": "",
+            "title": "Suggested Resolution",
+            "type": "string"
+          },
+          "to_role": {
+            "enum": [
+              "researcher",
+              "logician",
+              "contrarian",
+              "all"
+            ],
+            "title": "To Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "from_role",
+          "to_role",
+          "stance",
+          "claim",
+          "reasoning"
+        ],
+        "title": "PeerDebateMessage",
+        "type": "object"
+      },
       "PostDagRoundItem": {
         "additionalProperties": false,
         "properties": {
@@ -6433,6 +6931,56 @@
           "ruling_request_id"
         ],
         "title": "ResolveEscalationRequest",
+        "type": "object"
+      },
+      "ResolvedConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "conflict_id": {
+            "minLength": 1,
+            "title": "Conflict Id",
+            "type": "string"
+          },
+          "overridden_by_human": {
+            "default": false,
+            "title": "Overridden By Human",
+            "type": "boolean"
+          },
+          "parties": {
+            "items": {
+              "enum": [
+                "captain",
+                "researcher",
+                "logician",
+                "contrarian"
+              ],
+              "type": "string"
+            },
+            "title": "Parties",
+            "type": "array"
+          },
+          "rationale": {
+            "default": "",
+            "title": "Rationale",
+            "type": "string"
+          },
+          "resolution": {
+            "minLength": 1,
+            "title": "Resolution",
+            "type": "string"
+          },
+          "topic": {
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conflict_id",
+          "topic",
+          "resolution"
+        ],
+        "title": "ResolvedConflict",
         "type": "object"
       },
       "ResumeCommand": {
@@ -7900,6 +8448,86 @@
         ],
         "title": "SpecStatus",
         "type": "string"
+      },
+      "SpecialistFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "minLength": 1,
+            "title": "Detail",
+            "type": "string"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "finding_id": {
+            "minLength": 1,
+            "title": "Finding Id",
+            "type": "string"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "finding_id",
+          "title",
+          "detail"
+        ],
+        "title": "SpecialistFinding",
+        "type": "object"
+      },
+      "SpecialistReport": {
+        "additionalProperties": false,
+        "properties": {
+          "blind_spots_flagged": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blind Spots Flagged",
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/SpecialistFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "headline": {
+            "minLength": 1,
+            "title": "Headline",
+            "type": "string"
+          },
+          "proposed_requirements": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Proposed Requirements",
+            "type": "array"
+          },
+          "role": {
+            "enum": [
+              "researcher",
+              "logician",
+              "contrarian"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "headline"
+        ],
+        "title": "SpecialistReport",
+        "type": "object"
       },
       "StagePipelineItem": {
         "additionalProperties": false,

@@ -872,6 +872,70 @@ export interface components {
             /** Target Hash */
             target_hash?: string | null;
         };
+        /** AgentMandate */
+        AgentMandate: {
+            /** Focus Questions */
+            focus_questions?: string[];
+            /** Mission */
+            mission: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "researcher" | "logician" | "contrarian";
+        };
+        /** AgentTurnMetric */
+        AgentTurnMetric: {
+            /**
+             * Cached Tokens
+             * @default 0
+             */
+            cached_tokens: number;
+            /** Completed At */
+            completed_at?: string | null;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /**
+             * Input Tokens
+             * @default 0
+             */
+            input_tokens: number;
+            /** Model */
+            model?: string | null;
+            /**
+             * Output Tokens
+             * @default 0
+             */
+            output_tokens: number;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "decompose" | "investigate" | "debate" | "synthesize";
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "captain" | "researcher" | "logician" | "contrarian";
+            /** Started At */
+            started_at?: string | null;
+            /**
+             * Status
+             * @default completed
+             * @enum {string}
+             */
+            status: "running" | "completed" | "failed";
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Turn Id */
+            turn_id: string;
+        };
         /** AmbiguityItem */
         AmbiguityItem: {
             /** Answer */
@@ -1090,6 +1154,15 @@ export interface components {
             total_tokens: number;
             /** Unknown Outcome Calls */
             unknown_outcome_calls: number;
+        };
+        /** CaptainPlan */
+        CaptainPlan: {
+            /** Key Tensions */
+            key_tensions?: string[];
+            /** Mandates */
+            mandates?: components["schemas"]["AgentMandate"][];
+            /** Problem Framing */
+            problem_framing: string;
         };
         /** ChallengeResponse */
         ChallengeResponse: {
@@ -1639,6 +1712,9 @@ export interface components {
             choices?: components["schemas"]["DeliberationChoice"][];
             /** Code Conflicts */
             code_conflicts?: components["schemas"]["CodeConflictItem"][];
+            /** Corruption Error */
+            corruption_error?: string | null;
+            four_agent?: components["schemas"]["FourAgentDeliberation"] | null;
             /** Interjections */
             interjections?: components["schemas"]["DeliberationInterjectionView"][];
             /** Merged Notes */
@@ -2175,6 +2251,60 @@ export interface components {
             /** Quick Roots */
             quick_roots: components["schemas"]["QuickRoot"][];
         };
+        /** FourAgentDeliberation */
+        FourAgentDeliberation: {
+            /**
+             * Active Phase
+             * @default ready
+             */
+            active_phase: ("decompose" | "investigate" | "debate" | "synthesize") | "ready";
+            /** Agent Runs */
+            agent_runs?: components["schemas"]["AgentTurnMetric"][];
+            /** Rounds */
+            rounds?: components["schemas"]["FourAgentRound"][];
+        };
+        /** FourAgentRound */
+        FourAgentRound: {
+            /** Adopted Insights */
+            adopted_insights?: string[];
+            /** Debate Messages */
+            debate_messages?: components["schemas"]["PeerDebateMessage"][];
+            /** Executive Summary */
+            executive_summary: string;
+            /** Pending Decisions */
+            pending_decisions?: components["schemas"]["HumanDecisionFork"][];
+            plan: components["schemas"]["CaptainPlan"];
+            /** Reports */
+            reports?: components["schemas"]["SpecialistReport"][];
+            /** Resolved Conflicts */
+            resolved_conflicts?: components["schemas"]["ResolvedConflict"][];
+            /**
+             * Round Index
+             * @default 0
+             */
+            round_index: number;
+            /**
+             * Shared Prefix Chars
+             * @default 0
+             */
+            shared_prefix_chars: number;
+            /**
+             * Spec Version
+             * @default 1
+             */
+            spec_version: number;
+            /**
+             * Trigger
+             * @default initial
+             * @enum {string}
+             */
+            trigger: "initial" | "human_followup";
+            /**
+             * User Followup
+             * @default
+             */
+            user_followup: string;
+        };
         /**
          * GlobalInvariant
          * @description Cross-cutting rule locked before parallel or sequential module implementation.
@@ -2274,6 +2404,50 @@ export interface components {
             task_id?: string | null;
             /** Tone */
             tone: string;
+        };
+        /** HumanDecisionFork */
+        HumanDecisionFork: {
+            /**
+             * Blocking
+             * @default true
+             */
+            blocking: boolean;
+            /** Chosen Answer */
+            chosen_answer?: string | null;
+            /** Chosen Option Id */
+            chosen_option_id?: string | null;
+            /** Decision Id */
+            decision_id: string;
+            /** Options */
+            options?: components["schemas"]["HumanDecisionOption"][];
+            /** Parties */
+            parties?: ("captain" | "researcher" | "logician" | "contrarian")[];
+            /** Topic */
+            topic: string;
+            /**
+             * Why Human Must Decide
+             * @default
+             */
+            why_human_must_decide: string;
+        };
+        /** HumanDecisionOption */
+        HumanDecisionOption: {
+            /** Label */
+            label: string;
+            /** Option Id */
+            option_id: string;
+            /**
+             * Recommended
+             * @default false
+             */
+            recommended: boolean;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Supported By */
+            supported_by?: ("captain" | "researcher" | "logician" | "contrarian")[];
         };
         /**
          * InterfaceContract
@@ -2710,6 +2884,35 @@ export interface components {
             node?: string | null;
             /** Reason */
             reason?: string | null;
+        };
+        /** PeerDebateMessage */
+        PeerDebateMessage: {
+            /** Claim */
+            claim: string;
+            /**
+             * From Role
+             * @enum {string}
+             */
+            from_role: "researcher" | "logician" | "contrarian";
+            /** Message Id */
+            message_id: string;
+            /** Reasoning */
+            reasoning: string;
+            /**
+             * Stance
+             * @enum {string}
+             */
+            stance: "challenge" | "verify" | "refine" | "agree";
+            /**
+             * Suggested Resolution
+             * @default
+             */
+            suggested_resolution: string;
+            /**
+             * To Role
+             * @enum {string}
+             */
+            to_role: "researcher" | "logician" | "contrarian" | "all";
         };
         /** PostDagRoundItem */
         PostDagRoundItem: {
@@ -3155,6 +3358,27 @@ export interface components {
             save_profile_rule: boolean;
             /** Selected Option Id */
             selected_option_id?: string | null;
+        };
+        /** ResolvedConflict */
+        ResolvedConflict: {
+            /** Conflict Id */
+            conflict_id: string;
+            /**
+             * Overridden By Human
+             * @default false
+             */
+            overridden_by_human: boolean;
+            /** Parties */
+            parties?: ("captain" | "researcher" | "logician" | "contrarian")[];
+            /**
+             * Rationale
+             * @default
+             */
+            rationale: string;
+            /** Resolution */
+            resolution: string;
+            /** Topic */
+            topic: string;
         };
         /** ResumeCommand */
         ResumeCommand: {
@@ -3640,6 +3864,33 @@ export interface components {
          * @enum {string}
          */
         SpecStatus: "draft" | "awaiting_human" | "confirmed" | "superseded";
+        /** SpecialistFinding */
+        SpecialistFinding: {
+            /** Detail */
+            detail: string;
+            /** Evidence Refs */
+            evidence_refs?: string[];
+            /** Finding Id */
+            finding_id: string;
+            /** Title */
+            title: string;
+        };
+        /** SpecialistReport */
+        SpecialistReport: {
+            /** Blind Spots Flagged */
+            blind_spots_flagged?: string[];
+            /** Findings */
+            findings?: components["schemas"]["SpecialistFinding"][];
+            /** Headline */
+            headline: string;
+            /** Proposed Requirements */
+            proposed_requirements?: string[];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "researcher" | "logician" | "contrarian";
+        };
         /** StagePipelineItem */
         StagePipelineItem: {
             /** Id */
