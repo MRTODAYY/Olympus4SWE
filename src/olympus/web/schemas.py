@@ -29,6 +29,7 @@ from olympus.core.contracts import (
     DissentDisposition,
     DissentDispositionRecord,
     DivergencePoint,
+    FourAgentDeliberation,
     GoalSpec,
     OptionRevision,
     ProviderTimeoutRetry,
@@ -1045,6 +1046,8 @@ class DeliberationStage1View(StrictModel):
     interjections: list[DeliberationInterjectionView] = Field(default_factory=list)
     suppressed_duplicates: int = 0
     unresolved_blocking_ids: list[str] = Field(default_factory=list)
+    four_agent: FourAgentDeliberation | None = None
+    corruption_error: str | None = None
 
 
 class DeliberationRoundView(StrictModel):
