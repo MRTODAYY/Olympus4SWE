@@ -287,3 +287,105 @@ def test_stage1_panel_confirms_choice_and_disposes_blocking_note(tmp_path: Path)
         server.should_exit = True
         thread.join(timeout=10.0)
         supervisor.shutdown()
+
+
+def test_stage1_four_agent_panel_ruling_override_and_round_history(tmp_path: Path) -> None:
+    from tests.unit.test_four_agent_deliberation import _four_agent_responder
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    store, artifacts_root = RunStore(tmp_path / "runs.db"), tmp_path / "artifacts"
+    responder = _four_agent_responder(with_pending_decision=True)
+    supervisor = RunSupervisor(
+        store=store,
+        workspace_root=repo,
+        artifacts_root=artifacts_root,
+        provider_builder=lambda **_kw: MockLLMProvider(responder=responder),
+    )
+    app = AriadneApp(
+        store=store,
+        workspace_root=repo,
+        artifacts_root=artifacts_root,
+        supervisor=supervisor,
+    )
+    run_id = supervisor.start_run(
+        title="做一个小红书",
+        raw_input="做一个小红书",
+        workflow_name="deliberative_blueprint",
+        workspace_root=repo,
+        workspace_mode="greenfield",
+        sync=True,
+    )["run_id"]
+
+    server = uvicorn.Server(
+        uvicorn.Config(create_fastapi_app(app), host="127.0.0.1", port=0, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while not server.started:
+        assert time.monotonic() <= deadline, "uvicorn server did not start within 10s"
+        time.sleep(0.01)
+    url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    expect = playwright.expect
+    try:
+        with playwright.sync_playwright() as runtime:
+            chrome = os.environ.get("CHROME_PATH")
+            browser = (
+                runtime.chromium.launch(executable_path=chrome)
+                if chrome
+                else runtime.chromium.launch()
+            )
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(f"{url}/?run={run_id}&lang=zh#topology")
+                panel = page.locator("[aria-label='Stage 1 四角色多体协同']")
+                expect(panel).to_be_visible()
+                expect(page.locator("#clarify-panel")).to_be_hidden()
+
+                # Before human ruling: approve CTA is hidden; top banner prompts ruling
+                expect(panel).to_contain_text("立即去拍板（1 项）")
+                approve_btn = panel.get_by_role("button", name="批准 GoalSpec 并进入 Stage 2")
+                expect(approve_btn).to_have_count(0)
+
+                # 5-step phase rail buttons jump directly to corresponding views
+                panel.get_by_role("button", name="队长拆解").click()
+                expect(panel).to_contain_text("第 1 步 · 总控队长问题拆解")
+
+                # Tab 2: Peer-review debate shows directional who -> whom attribution
+                panel.get_by_role("tab", name="② 同伴互审辩论室 (3)").click()
+                expect(panel).to_contain_text("创意反共识 Agent")
+                expect(panel).to_contain_text("事实调研 Agent")
+
+                # Tab 3: Select option B on HD-1 and submit fast ruling -> unlocks approval
+                panel.get_by_role("tab", name="③ 待你拍板与结论 (1)").click()
+                panel.get_by_role("button", name="按页分页加载（每页20条）").click()
+                panel.get_by_role("button", name="提交我的拍板（1/1），更新 GoalSpec").click()
+                expect(panel).to_contain_text(
+                    "你的拍板：按页分页加载（每页20条）", timeout=10_000
+                )
+                expect(approve_btn).to_be_visible(timeout=10_000)
+
+                # One-click veto / override on AI auto-resolved conflict CF-1
+                panel.get_by_role("button", name="改判", exact=True).click()
+                override_input = panel.get_by_label("改判意见：首版是否保留收藏功能")
+                override_input.fill("首版保留收藏按钮与我的收藏列表页")
+                panel.get_by_role("button", name="确认改判", exact=True).click()
+                expect(panel).to_contain_text("✓ 人工改判", timeout=10_000)
+
+                # Bottom follow-up starts Round 2 -> switching back to Round 1 is strictly read-only
+                followup_box = panel.get_by_label("发起新一轮四角色讨论追问")
+                followup_box.fill("请增加按点赞数排序的热榜视图")
+                panel.get_by_role("button", name="发起新一轮 4-Agent 重议").click()
+                expect(panel.get_by_role("button", name="第 2 轮 · 人工追问")).to_be_visible(
+                    timeout=15_000
+                )
+                panel.get_by_role("button", name="第 1 轮 · 初始讨论").click()
+                expect(panel).to_contain_text("历史轮次只读")
+                expect(panel.get_by_role("button", name="修改拍板")).to_have_count(0)
+            finally:
+                browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10.0)
+        supervisor.shutdown()

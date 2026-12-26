@@ -32,10 +32,13 @@ nodes:
     params:
       strict_canonical: true
       critique: false
+      pause_on_blockers: true
   - name: critic
     type: critic_parallel
     params:
       deliberation: true
+      four_agent: true
+      strict_canonical: true
   - name: gate_spec
     type: human_gate
     params:
