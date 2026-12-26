@@ -2770,6 +2770,7 @@ class OrchestrateStage:
         repairable_kind = spec.deliverable_kind in (
             DeliverableKind.WEB_APP,
             DeliverableKind.REST_API,
+            DeliverableKind.DESKTOP,
         )
         repair_round = 0
         suite_digest: str | None = None

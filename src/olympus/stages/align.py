@@ -1144,7 +1144,10 @@ class AlignStage:
         schema_json = json.dumps(GoalSpec.model_json_schema(), ensure_ascii=False)
         strict_block = (
             "\nCanonical contract (required):\n"
-            "- deliverable_kind: one of web_app/rest_api/cli/library/desktop/multi_surface\n"
+            "- deliverable_kind: one of web_app/rest_api/cli/library/desktop/multi_surface "
+            "(choose desktop only when a real launchable GUI window/HTML-shell client is "
+            "required; if the user only needs browser access or the environment lacks a native "
+            "desktop packager, clarify or prefer web_app)\n"
             "- observable_surfaces: the externally visible surfaces that can be exercised\n"
             "- actors: every human/system actor that triggers behavior\n"
             "- test_seams: 1-2 highest-level public seams (HTTP routes, CLI commands, public\n"
