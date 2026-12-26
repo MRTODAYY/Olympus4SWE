@@ -12,6 +12,7 @@ process tree, and both must survive a clean restart against the same data direct
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import json
@@ -85,6 +86,39 @@ _ENV_ALLOWLIST: tuple[str, ...] = (
 )
 _IGNORED_DATA_SUBDIRS = frozenset({"tmp", "home"})
 _MAX_WEB_ASSETS = 30
+_DISCOVERY_IGNORED_DIRS = frozenset({
+    ".git", ".hg", ".svn", ".olympus", ".venv", "venv", "env", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", "tests", "test", "__tests__", "spec",
+    "specs", "fixtures", "mocks", "__mocks__", "e2e", "playwright-report", "test-results",
+    "target", "coverage", ".gradle",
+})
+_DISCOVERY_MAX_DEPTH = 3
+_DISCOVERY_MAX_FILES = 1_000
+_DISCOVERY_STEM_PRIORITY: dict[str, int] = {
+    "server": 0, "main": 1, "app": 2, "start": 3, "run": 4, "index": 5,
+}
+_LEGACY_ROOT_NODE_ENTRIES = frozenset({"server.js", "app.js", "index.js"})
+_ROOT_NODE_ENTRIES: tuple[str, ...] = (
+    "server.js", "app.js", "index.js", "server.mjs", "app.mjs", "index.mjs",
+    "main.js", "main.mjs", "server.ts", "app.ts", "index.ts", "main.ts",
+    "server.mts", "app.mts", "index.mts", "main.mts",
+)
+_NODE_TS_EXTS = frozenset({".ts", ".mts"})
+_NODE_ENTRY_EXTS = frozenset({".js", ".mjs", ".cjs", ".ts", ".mts"})
+_JS_COMMENT_OR_STRING_RE = re.compile(
+    r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`)|//[^\n]*|/\*[\s\S]*?\*/'
+)
+_NODE_SERVER_SIGNAL_RE = re.compile(r"(?:\.\s*listen|\b(?:Bun|Deno)\.serve)\s*\(")
+_NODE_ELECTRON_IMPORT_RE = re.compile(
+    r"""\brequire\s*\(\s*['"]electron['"]\s*\)|\bfrom\s+['"]electron['"]"""
+)
+_NODE_MAIN_GUARD_RE = re.compile(r"\b(?:process\.argv|isMain|require\.main)\b|\.\s*listen\s*\(")
+_PYTHON_SERVER_SIGNAL_RE = re.compile(
+    r"\b(?:HTTPServer|ThreadingHTTPServer|Flask|make_server|serve_forever|uvicorn\.run|app\.run)\b"
+)
+_PYTHON_MAIN_GUARD_RE = re.compile(
+    r"""if\s+__name__\s*==\s*['"]__main__['"]|serve_forever|uvicorn\.run"""
+)
 
 
 @dataclass(frozen=True)
@@ -145,11 +179,124 @@ class _BootOutcome:
     persistence_detail: str = ""
 
 
-def _read_text(path: Path) -> str:
+def _read_text(path: Path, *, max_bytes: int = 256 * 1024) -> str:
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as handle:
+            return handle.read(max_bytes).decode("utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def _strip_js_comments_and_strings(source: str) -> str:
+    return _JS_COMMENT_OR_STRING_RE.sub(
+        lambda m: '""' if m.group(1) is not None else " ",
+        source,
+    )
+
+
+@functools.lru_cache(maxsize=8)
+def _node_supports_strip_types(node_bin: str) -> bool:
+    """Return True when ``node_bin`` is Node >= 22.6 (supports ``--experimental-strip-types``)."""
+    try:
+        proc = subprocess.run(
+            [node_bin, "-v"], capture_output=True, text=True, timeout=3.0, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r"v(\d+)\.(\d+)", proc.stdout or "")
+    if match is None:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (22, 6)
+
+
+def _node_entrypoint(rel_path: str, *, node: str | None) -> _ServerCommand | None:
+    suffix = Path(rel_path).suffix.lower()
+    if suffix in _NODE_TS_EXTS:
+        if node is not None and _node_supports_strip_types(node):
+            return _ServerCommand(
+                (node, "--experimental-strip-types", rel_path),
+                f"node --experimental-strip-types {rel_path}",
+            )
+        tsx = shutil.which("tsx")
+        if tsx is not None:
+            return _ServerCommand((tsx, rel_path), f"tsx {rel_path}")
+        return None
+    if node is None:
+        return None
+    return _ServerCommand((node, rel_path), f"node {rel_path}")
+
+
+def _nested_python_module(workspace: Path, rel_path: str) -> str | None:
+    rel = Path(rel_path)
+    parts = list(rel.with_suffix("").parts)
+    if (
+        len(parts) >= 2
+        and parts[0] == "src"
+        and (workspace / "src" / parts[1] / "__init__.py").is_file()
+    ):
+        return ".".join(parts[1:])
+    if len(parts) >= 2 and (workspace / parts[0] / "__init__.py").is_file():
+        return ".".join(parts)
+    return None
+
+
+def _discover_nested_server_command(workspace: Path, *, node: str | None) -> _ServerCommand | None:
+    """Discover a nested Node/TS or Python server entrypoint outside test/ignored directories."""
+    ws_root = workspace.resolve()
+    candidates: list[tuple[int, int, int, str, _ServerCommand]] = []
+    scanned = 0
+    for dirpath, dirnames, filenames in os.walk(ws_root, followlinks=False):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(ws_root)
+        depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
+        if depth >= _DISCOVERY_MAX_DEPTH:
+            dirnames[:] = []
+        else:
+            dirnames[:] = sorted(
+                n for n in dirnames
+                if n not in _DISCOVERY_IGNORED_DIRS and not (current / n).is_symlink()
+            )
+        if depth == 0:
+            continue
+        for filename in sorted(filenames):
+            if scanned >= _DISCOVERY_MAX_FILES:
+                break
+            path = current / filename
+            if path.is_symlink():
+                continue
+            scanned += 1
+            stem = path.stem.lower()
+            stem_rank = _DISCOVERY_STEM_PRIORITY.get(stem)
+            if stem_rank is None:
+                continue
+            suffix = path.suffix.lower()
+            rel = path.relative_to(ws_root).as_posix()
+            if suffix in _NODE_ENTRY_EXTS:
+                cmd = _node_entrypoint(rel, node=node)
+                if cmd is None:
+                    continue
+                raw_js = _read_text(path, max_bytes=64 * 1024)
+                if _NODE_ELECTRON_IMPORT_RE.search(raw_js):
+                    continue
+                stripped = _strip_js_comments_and_strings(raw_js)
+                if not _NODE_SERVER_SIGNAL_RE.search(stripped):
+                    continue
+                main_rank = 0 if _NODE_MAIN_GUARD_RE.search(stripped) else 1
+                candidates.append((main_rank, stem_rank, depth, rel, cmd))
+            elif suffix == ".py":
+                raw = _read_text(path, max_bytes=64 * 1024)
+                code = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("#"))
+                is_asgi = _looks_asgi(code)
+                if not is_asgi and not _PYTHON_SERVER_SIGNAL_RE.search(code):
+                    continue
+                main_rank = 0 if (is_asgi or _PYTHON_MAIN_GUARD_RE.search(code)) else 1
+                py_cmd = _python_entrypoint(workspace, rel, _nested_python_module(workspace, rel))
+                candidates.append((main_rank, stem_rank, depth, rel, py_cmd))
+        if scanned >= _DISCOVERY_MAX_FILES:
+            break
+    if not candidates:
+        return None
+    return min(candidates, key=lambda item: item[:4])[4]
 
 
 def _package_start_script(package_json: Path) -> str | None:
@@ -209,18 +356,28 @@ def _python_entrypoint(workspace: Path, rel_path: str, module: str | None) -> _S
 
 def _discover_server_command(workspace: Path) -> _ServerCommand | None:
     for name in ("run.sh", "start.sh"):
-        if (workspace / name).is_file():
+        candidate = workspace / name
+        if candidate.is_file() and not candidate.is_symlink():
             return _ServerCommand(("bash", name), f"bash {name}")
     package_json = workspace / "package.json"
-    if package_json.is_file():
+    if package_json.is_file() and not package_json.is_symlink():
         npm = shutil.which("npm")
         if _package_start_script(package_json) is not None and npm is not None:
             return _ServerCommand((npm, "start"), "npm start")
     node = shutil.which("node")
-    if node is not None:
-        for entry in ("server.js", "app.js", "index.js"):
-            if (workspace / entry).is_file():
-                return _ServerCommand((node, entry), f"node {entry}")
+    for entry in _ROOT_NODE_ENTRIES:
+        candidate = workspace / entry
+        if candidate.is_file() and not candidate.is_symlink():
+            source = _read_text(candidate, max_bytes=32 * 1024)
+            if _NODE_ELECTRON_IMPORT_RE.search(source):
+                continue
+            if entry not in _LEGACY_ROOT_NODE_ENTRIES and not _NODE_SERVER_SIGNAL_RE.search(
+                _strip_js_comments_and_strings(source)
+            ):
+                continue
+            cmd = _node_entrypoint(entry, node=node)
+            if cmd is not None:
+                return cmd
     for rel_path, module in (
         ("app/main.py", "app.main"),
         ("backend/app.py", "backend.app"),
@@ -230,9 +387,10 @@ def _discover_server_command(workspace: Path) -> _ServerCommand | None:
         ("run.py", None),
         ("server.py", None),
     ):
-        if (workspace / rel_path).is_file():
+        candidate = workspace / rel_path
+        if candidate.is_file() and not candidate.is_symlink():
             return _python_entrypoint(workspace, rel_path, module)
-    return None
+    return _discover_nested_server_command(workspace, node=node)
 
 
 def _top_level_listing(workspace: Path) -> str:

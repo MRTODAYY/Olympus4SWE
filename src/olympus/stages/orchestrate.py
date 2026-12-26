@@ -119,7 +119,10 @@ Rules:
 6. Honor all GoalSpec constraints and resolved open_ambiguities answers in task objectives/checks.
 7. Every TaskNode MUST declare non-empty `write_scope` (repo-relative paths/dirs owned by
    that task; NEVER omit `write_scope` or confuse it with `deliverables`), `task_id`, `title`,
-   `objective`, `requirement_refs`, and `acceptance_checks`.
+   `objective`, `requirement_refs`, and `acceptance_checks`. For `web_app` and `rest_api`
+   deliverables, include the runnable server entrypoint file (e.g. `package.json`, `run.sh`, or
+   the server main file) in the owning task's `write_scope` so post-DAG verification and repair
+   can maintain it without hitting a scope boundary.
 8. Exploration limit: inspect at most 3 existing files from Observed workspace files; if design
    paths do not exist yet (greenfield), emit TaskPlan JSON directly without running glob/grep.
 9. Output ONLY a single raw JSON object starting with '{' matching TaskPlan (NEVER call an

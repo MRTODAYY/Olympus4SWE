@@ -830,3 +830,156 @@ def test_web_app_browser_render_uncaught_js_error_fails_product_verification(
     assert result.passed is False
     assert any(c["name"] == "browser-render" and c["status"] == "failed" for c in result.checks)
     assert any("ReferenceError: appShell is not defined" in f for f in result.failures)
+
+
+def test_discover_server_command_handles_ts_mjs_nested_and_ignores_barrels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from olympus.stages import verify_product as vp
+
+    # 1. Nested TypeScript server (e.g. src/platform/main.ts) wins over barrel & test files.
+    ws_ts = tmp_path / "ts_nested"
+    (ws_ts / "src" / "collaboration").mkdir(parents=True)
+    (ws_ts / "src" / "platform").mkdir(parents=True)
+    (ws_ts / "tests" / "platform").mkdir(parents=True)
+    (ws_ts / "src" / "collaboration" / "index.ts").write_text(
+        "export const version = '1.0';\n", encoding="utf-8"
+    )
+    (ws_ts / "tests" / "platform" / "server.ts").write_text(
+        "import { createServer } from 'node:http'; createServer().listen(0);\n",
+        encoding="utf-8",
+    )
+    (ws_ts / "src" / "platform" / "main.ts").write_text(
+        "import { createServer } from 'node:http';\n"
+        "const srv = createServer((_req, res) => res.end('ok'));\n"
+        "if (process.argv[1]) srv.listen(Number(process.env.PORT ?? 3000));\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        vp.shutil, "which", lambda name: "/usr/bin/node" if name == "node" else None
+    )
+    monkeypatch.setattr(vp, "_node_supports_strip_types", lambda _bin: True)
+    cmd = vp._discover_server_command(ws_ts)
+    assert cmd is not None
+    assert cmd.argv == ("/usr/bin/node", "--experimental-strip-types", "src/platform/main.ts")
+    assert cmd.label == "node --experimental-strip-types src/platform/main.ts"
+
+    # 2. Older Node (<22.6) falls back cleanly to tsx for .ts entrypoints.
+    monkeypatch.setattr(vp, "_node_supports_strip_types", lambda _bin: False)
+    monkeypatch.setattr(
+        vp.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in {"node", "tsx"} else None,
+    )
+    tsx_cmd = vp._discover_server_command(ws_ts)
+    assert tsx_cmd is not None and tsx_cmd.argv == ("/usr/bin/tsx", "src/platform/main.ts")
+
+    # 3. Pure library, comment-only, and stub factory files must NOT trigger false discovery.
+    ws_lib = tmp_path / "lib_only"
+    (ws_lib / "src" / "lib").mkdir(parents=True)
+    (ws_lib / "src" / "lib" / "index.ts").write_text(
+        "// createServer().listen(3000)\nconst doc = 'createServer().listen(3000)';\n",
+        encoding="utf-8",
+    )
+    (ws_lib / "services" / "api" / "src").mkdir(parents=True)
+    (ws_lib / "services" / "api" / "src" / "server.mjs").write_text(
+        "export function createServer() { return {}; }\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(vp, "_node_supports_strip_types", lambda _bin: True)
+    assert vp._discover_server_command(ws_lib) is None
+
+    # 4. Root .mjs/.ts entrypoints require a real server listener signal (library barrels skipped).
+    ws_mjs = tmp_path / "root_mjs"
+    ws_mjs.mkdir()
+    (ws_mjs / "index.ts").write_text("export const version = '1.0';\n", encoding="utf-8")
+    (ws_mjs / "main.mjs").write_text("// server.listen(3000)\nexport {};\n", encoding="utf-8")
+    assert vp._discover_server_command(ws_mjs) is None
+
+    (ws_mjs / "server.mjs").write_text(
+        "import { createServer } from 'node:http'; createServer().listen(3000);\n",
+        encoding="utf-8",
+    )
+    mjs_cmd = vp._discover_server_command(ws_mjs)
+    assert mjs_cmd is not None and mjs_cmd.argv == ("/usr/bin/node", "server.mjs")
+
+    # Root pure-library index.ts must not shadow a real nested server entrypoint.
+    ws_shadow = tmp_path / "root_barrel_and_nested"
+    (ws_shadow / "src" / "platform").mkdir(parents=True)
+    (ws_shadow / "index.ts").write_text(
+        "export * from './src/platform/main.ts';\n", encoding="utf-8"
+    )
+    (ws_shadow / "src" / "platform" / "main.ts").write_text(
+        "import { createServer } from 'node:http'; createServer().listen(3000);\n",
+        encoding="utf-8",
+    )
+    shadow_cmd = vp._discover_server_command(ws_shadow)
+    assert shadow_cmd is not None
+    assert shadow_cmd.argv == (
+        "/usr/bin/node",
+        "--experimental-strip-types",
+        "src/platform/main.ts",
+    )
+
+
+def test_web_app_boots_nested_python_and_typescript_entrypoints_end_to_end(tmp_path: Path) -> None:
+    import shutil
+
+    from olympus.stages import verify_product as vp
+
+    # 1. Nested Python server (src/platform/main.py) boots, serves HTML, and survives restart.
+    py_dir = tmp_path / "nested_py"
+    py_dir.mkdir()
+    ws_py, _ = _paths(py_dir)
+    (ws_py / "src" / "platform").mkdir(parents=True)
+    py_body = '("<html><body><h1>nested-py</h1><p>" + BOOT_STATE + "</p></body></html>").encode()'
+    (ws_py / "src" / "platform" / "main.py").write_text(
+        _WEB_SERVER.format(body=py_body, status=200, content_type="text/html"),
+        encoding="utf-8",
+    )
+    py_res = _verify(py_dir, kind=DeliverableKind.WEB_APP)
+    assert py_res.passed is True, py_res.failures
+    assert any(
+        c["name"] == "discovery" and "src/platform/main.py" in c["detail"]
+        for c in py_res.checks
+    )
+
+    # 2. Nested TypeScript server (src/platform/main.ts) boots & serves HTML on Node >= 22.6.
+    node = shutil.which("node")
+    if node is not None and vp._node_supports_strip_types(node):
+        ts_dir = tmp_path / "nested_ts"
+        ts_dir.mkdir()
+        ws_ts, _ = _paths(ts_dir)
+        (ws_ts / "src" / "collaboration").mkdir(parents=True)
+        (ws_ts / "src" / "platform").mkdir(parents=True)
+        (ws_ts / "src" / "collaboration" / "index.ts").write_text(
+            "export const APP_TITLE: string = 'nested-ts';\n",
+            encoding="utf-8",
+        )
+        (ws_ts / "src" / "platform" / "main.ts").write_text(
+            "import { createServer } from 'node:http';\n"
+            "import { APP_TITLE } from '../collaboration/index.ts';\n"
+            "const port: number = Number(process.env.PORT ?? 3000);\n"
+            "const host: string = process.env.HOST ?? '127.0.0.1';\n"
+            "const body: string = "
+            "`<!doctype html><html><body><h1>${APP_TITLE}</h1></body></html>`;\n"
+            "const server = createServer((req, res) => {\n"
+            "  if (req.url === '/') {\n"
+            "    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });\n"
+            "    res.end(body);\n"
+            "  } else {\n"
+            "    res.writeHead(404);\n"
+            "    res.end();\n"
+            "  }\n"
+            "});\n"
+            "server.listen(port, host);\n",
+            encoding="utf-8",
+        )
+        ts_res = _verify(ts_dir, kind=DeliverableKind.WEB_APP)
+        assert ts_res.passed is True, ts_res.failures
+        assert any(
+            c["name"] == "discovery"
+            and c["detail"] == "node --experimental-strip-types src/platform/main.ts"
+            for c in ts_res.checks
+        )
+        assert len([c for c in ts_res.checks if c["name"].startswith("boot-")]) == 2
