@@ -18,7 +18,7 @@ anti_patterns:
   - code implementation, patch writing, or runtime test execution
   - small single-file repository fixes with obvious scope
 stop_after: plan
-topology: modular_product
+topology: tdd_first
 gate_policy:
   gate_spec: require_human
   gate_direction: require_human

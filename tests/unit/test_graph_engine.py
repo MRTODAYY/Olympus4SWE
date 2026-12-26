@@ -186,6 +186,9 @@ def test_all_builtin_workflows_load_and_describe() -> None:
     blueprint = load_workflow("product_blueprint")
     assert blueprint.stop_after == "plan"
     assert blueprint.topology == "modular_product"
+    deliberative = load_workflow("deliberative_blueprint")
+    assert deliberative.stop_after == "plan"
+    assert deliberative.topology == "tdd_first"
     description = describe_workflow(blueprint)
     node_names = [node["name"] for node in description["graph"]["nodes"]]
     assert "intake" in node_names
