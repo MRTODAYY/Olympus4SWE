@@ -18,6 +18,12 @@ export const EN: Record<string, string> = {
   "{message}。下一步：{nextStep}。": "{message}. Next step: {nextStep}.",
 
   // workflows
+  "Hermes 自由编排": "Hermes Orchestration",
+  "Hermes 编排执行中": "Hermes orchestrating",
+  "Hermes 编排已中断（已取消）": "Hermes interrupted (cancelled)",
+  "Hermes 编排已中断（已取消 · {reason}）": "Hermes interrupted (cancelled · {reason})",
+  "Hermes 编排已中断（执行失败）": "Hermes interrupted (failed)",
+  "Hermes 编排已中断（失败 · {reason}）": "Hermes interrupted (failed · {reason})",
   "产品蓝图": "Product Blueprint",
   "全流程 TDD": "Full SDLC (TDD)",
   "快速补丁": "Fast Patch",
@@ -124,6 +130,8 @@ export const EN: Record<string, string> = {
   "待验收": "Verifying",
   "阻塞": "Blocked",
   "失败": "Failed",
+  "超时": "Timed out",
+  "排队中": "Queued",
   "已暂停": "Paused",
   "就绪": "Ready",
   "已取消": "Cancelled",
