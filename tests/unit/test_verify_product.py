@@ -889,12 +889,37 @@ def test_discover_server_command_handles_ts_mjs_nested_and_ignores_barrels(
     monkeypatch.setattr(vp, "_node_supports_strip_types", lambda _bin: True)
     assert vp._discover_server_command(ws_lib) is None
 
-    # 4. Root .mjs entrypoint is discovered directly with node.
+    # 4. Root .mjs/.ts entrypoints require a real server listener signal (library barrels skipped).
     ws_mjs = tmp_path / "root_mjs"
     ws_mjs.mkdir()
-    (ws_mjs / "server.mjs").write_text("console.log('hi');\n", encoding="utf-8")
+    (ws_mjs / "index.ts").write_text("export const version = '1.0';\n", encoding="utf-8")
+    (ws_mjs / "main.mjs").write_text("// server.listen(3000)\nexport {};\n", encoding="utf-8")
+    assert vp._discover_server_command(ws_mjs) is None
+
+    (ws_mjs / "server.mjs").write_text(
+        "import { createServer } from 'node:http'; createServer().listen(3000);\n",
+        encoding="utf-8",
+    )
     mjs_cmd = vp._discover_server_command(ws_mjs)
     assert mjs_cmd is not None and mjs_cmd.argv == ("/usr/bin/node", "server.mjs")
+
+    # Root pure-library index.ts must not shadow a real nested server entrypoint.
+    ws_shadow = tmp_path / "root_barrel_and_nested"
+    (ws_shadow / "src" / "platform").mkdir(parents=True)
+    (ws_shadow / "index.ts").write_text(
+        "export * from './src/platform/main.ts';\n", encoding="utf-8"
+    )
+    (ws_shadow / "src" / "platform" / "main.ts").write_text(
+        "import { createServer } from 'node:http'; createServer().listen(3000);\n",
+        encoding="utf-8",
+    )
+    shadow_cmd = vp._discover_server_command(ws_shadow)
+    assert shadow_cmd is not None
+    assert shadow_cmd.argv == (
+        "/usr/bin/node",
+        "--experimental-strip-types",
+        "src/platform/main.ts",
+    )
 
 
 def test_web_app_boots_nested_python_and_typescript_entrypoints_end_to_end(tmp_path: Path) -> None:

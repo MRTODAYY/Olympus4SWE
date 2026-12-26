@@ -97,6 +97,7 @@ _DISCOVERY_MAX_FILES = 1_000
 _DISCOVERY_STEM_PRIORITY: dict[str, int] = {
     "server": 0, "main": 1, "app": 2, "start": 3, "run": 4, "index": 5,
 }
+_LEGACY_ROOT_NODE_ENTRIES = frozenset({"server.js", "app.js", "index.js"})
 _ROOT_NODE_ENTRIES: tuple[str, ...] = (
     "server.js", "app.js", "index.js", "server.mjs", "app.mjs", "index.mjs",
     "main.js", "main.mjs", "server.ts", "app.ts", "index.ts", "main.ts",
@@ -367,7 +368,12 @@ def _discover_server_command(workspace: Path) -> _ServerCommand | None:
     for entry in _ROOT_NODE_ENTRIES:
         candidate = workspace / entry
         if candidate.is_file() and not candidate.is_symlink():
-            if _NODE_ELECTRON_IMPORT_RE.search(_read_text(candidate, max_bytes=16 * 1024)):
+            source = _read_text(candidate, max_bytes=32 * 1024)
+            if _NODE_ELECTRON_IMPORT_RE.search(source):
+                continue
+            if entry not in _LEGACY_ROOT_NODE_ENTRIES and not _NODE_SERVER_SIGNAL_RE.search(
+                _strip_js_comments_and_strings(source)
+            ):
                 continue
             cmd = _node_entrypoint(entry, node=node)
             if cmd is not None:
