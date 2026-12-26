@@ -26,8 +26,10 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -82,6 +84,7 @@ _ENV_ALLOWLIST: tuple[str, ...] = (
     "SYSTEMROOT",
 )
 _IGNORED_DATA_SUBDIRS = frozenset({"tmp", "home"})
+_MAX_WEB_ASSETS = 30
 
 
 @dataclass(frozen=True)
@@ -570,20 +573,98 @@ def _spec_requires_persistence(spec: GoalSpec) -> bool:
     return any(_PERSISTENCE_HINT_RE.search(text) for text in texts)
 
 
-def _probe_web_surface(url: str) -> tuple[bool, str]:
+class _LocalWebAssetParser(HTMLParser):
+    """Collect local relative `<script src>` and `<link rel=stylesheet href>` references."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.assets: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs}
+        lower_tag = tag.lower()
+        if lower_tag == "script":
+            ref = attr_map.get("src", "")
+            if ref and _is_local_asset_ref(ref):
+                self.assets.append(("script", ref))
+        elif lower_tag == "link":
+            rels = {tok.lower() for tok in attr_map.get("rel", "").split()}
+            ref = attr_map.get("href", "")
+            if "stylesheet" in rels and ref and _is_local_asset_ref(ref):
+                self.assets.append(("stylesheet", ref))
+
+
+def _is_local_asset_ref(ref: str) -> bool:
+    cleaned = ref.strip()
+    if not cleaned or cleaned.startswith("#"):
+        return False
+    parsed = urllib.parse.urlsplit(cleaned)
+    return not parsed.scheme and not parsed.netloc
+
+
+def _extract_local_web_assets(html_body: str) -> list[tuple[str, str]]:
+    parser = _LocalWebAssetParser()
+    try:
+        parser.feed(html_body)
+        parser.close()
+    except Exception:  # noqa: BLE001 - malformed HTML still yields parsed prefix
+        pass
+    seen: set[tuple[str, str]] = set()
+    ordered: list[tuple[str, str]] = []
+    for item in parser.assets:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+        if len(ordered) >= _MAX_WEB_ASSETS:
+            break
+    return ordered
+
+
+def _probe_web_assets(base_url: str, html_body: str) -> tuple[bool, list[str], int]:
+    """Verify every local `<script src>` and `<link rel=stylesheet>` serves non-HTML 200."""
+    assets = _extract_local_web_assets(html_body)
+    if not assets:
+        return True, [], 0
+    expected_netloc = urllib.parse.urlsplit(base_url).netloc
+    failures: list[str] = []
+    for kind, ref in assets:
+        asset_url = urllib.parse.urljoin(f"{base_url}/", ref)
+        if urllib.parse.urlsplit(asset_url).netloc != expected_netloc:
+            continue
+        resp = _http_get(asset_url)
+        if resp is None:
+            failures.append(f"Linked {kind} {ref} returned no HTTP response")
+            continue
+        status, content_type, body = resp
+        if status != 200:
+            failures.append(f"Linked {kind} {ref} returned HTTP {status} (expected 200)")
+            continue
+        if not body.strip():
+            failures.append(f"Linked {kind} {ref} returned an empty body")
+            continue
+        if _media_type(content_type) in _HTML_MEDIA_TYPES:
+            failures.append(
+                f"Linked {kind} {ref} returned HTML instead of {kind} "
+                f"(content-type={content_type or 'none'})"
+            )
+    return not failures, failures, len(assets)
+
+
+def _probe_web_surface_with_body(url: str) -> tuple[bool, str, str]:
     response = _http_get(url)
     if response is None:
-        return False, "GET / returned no HTTP response"
+        return False, "GET / returned no HTTP response", ""
     status, content_type, body = response
     if status != 200:
-        return False, f"GET / returned HTTP {status} (expected 200)"
+        return False, f"GET / returned HTTP {status} (expected 200)", body
     if not body.strip():
-        return False, "GET / returned an empty body"
+        return False, "GET / returned an empty body", body
     mtype = _media_type(content_type)
     if mtype not in _HTML_MEDIA_TYPES:
         return (
             False,
             f"GET / did not declare an HTML content-type (content-type={content_type or 'none'})",
+            body,
         )
     lowered_body = body[:4_000].lower()
     if not any(marker in lowered_body for marker in _HTML_MARKERS):
@@ -591,8 +672,18 @@ def _probe_web_surface(url: str) -> tuple[bool, str]:
             False,
             "GET / did not return an HTML/UI body "
             f"(content-type={content_type or 'none'}, {len(body)} bytes)",
+            body,
         )
-    return True, f"GET / served HTML ({len(body)} bytes, content-type={content_type or 'none'})"
+    return (
+        True,
+        f"GET / served HTML ({len(body)} bytes, content-type={content_type or 'none'})",
+        body,
+    )
+
+
+def _probe_web_surface(url: str) -> tuple[bool, str]:
+    ok, detail, _body = _probe_web_surface_with_body(url)
+    return ok, detail
 
 
 def _is_valid_api_response(path: str, content_type: str, body: str) -> bool:
@@ -719,23 +810,33 @@ def _snapshot_data_dir(data_dir: Path) -> dict[str, tuple[int, str]]:
     return snapshot
 
 
-def _capture_screenshot(url: str, screenshot_path: Path) -> str | None:
+def _probe_browser_render(url: str, screenshot_path: Path) -> tuple[str | None, list[str]]:
+    """Load ``url`` in Playwright Chromium, capture a screenshot, and collect uncaught JS errors."""
     if importlib.util.find_spec("playwright") is None:
-        return None
+        return None, []
+    page_errors: list[str] = []
     try:
         sync_api = importlib.import_module("playwright.sync_api")
         with sync_api.sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             try:
                 page = browser.new_page()
+                page.on("pageerror", lambda exc: page_errors.append(str(exc)))
                 page.goto(url, wait_until="load", timeout=15_000)
+                with contextlib.suppress(Exception):
+                    page.wait_for_load_state("networkidle", timeout=3_000)
                 screenshot_path.parent.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshot_path))
             finally:
                 browser.close()
     except Exception:  # noqa: BLE001 - screenshots are strictly best-effort
-        return None
-    return str(screenshot_path)
+        return None, []
+    return str(screenshot_path), page_errors
+
+
+def _capture_screenshot(url: str, screenshot_path: Path) -> str | None:
+    shot, _errors = _probe_browser_render(url, screenshot_path)
+    return shot
 
 
 def _boot_and_probe(
@@ -801,8 +902,9 @@ def _boot_and_probe(
                 checks=checks,
                 failures=failures,
             )
+        html_body = ""
         if kind == DeliverableKind.WEB_APP:
-            surface_ok, detail = _probe_web_surface(f"{url}/")
+            surface_ok, detail, html_body = _probe_web_surface_with_body(f"{url}/")
         else:
             surface_ok, detail = _probe_api_surface(url, spec)
         checks.append(
@@ -822,6 +924,31 @@ def _boot_and_probe(
                 checks=checks,
                 failures=failures,
             )
+
+        if kind == DeliverableKind.WEB_APP:
+            assets_ok, asset_failures, asset_count = _probe_web_assets(url, html_body)
+            if asset_count > 0:
+                checks.append(
+                    {
+                        "name": f"web-assets-{boot_index}",
+                        "status": "passed" if assets_ok else "failed",
+                        "detail": (
+                            f"verified {asset_count} linked local asset(s)"
+                            if assets_ok
+                            else "; ".join(asset_failures)
+                        ),
+                    }
+                )
+                if not assets_ok:
+                    failures.extend(asset_failures)
+                    return _BootOutcome(
+                        port=port,
+                        url=url,
+                        ready=True,
+                        surface_ok=False,
+                        checks=checks,
+                        failures=failures,
+                    )
 
         route_failures = _probe_declared_get_routes(url, spec)
         if route_failures:
@@ -889,7 +1016,7 @@ def _boot_and_probe(
         if journey is not None and screenshot_path is not None:
             journey.probe(url, boot_index, screenshot_path)
         elif screenshot_path is not None:
-            screenshot = _capture_screenshot(url, screenshot_path)
+            screenshot, page_errors = _probe_browser_render(url, screenshot_path)
             checks.append(
                 {
                     "name": "screenshot",
@@ -897,6 +1024,27 @@ def _boot_and_probe(
                     "detail": screenshot or "Playwright or browser binaries unavailable",
                 }
             )
+            if screenshot is not None:
+                if page_errors:
+                    err_summary = "; ".join(page_errors[:5])
+                    checks.append(
+                        {
+                            "name": "browser-render",
+                            "status": "failed",
+                            "detail": err_summary,
+                        }
+                    )
+                    failures.append(
+                        f"Initial browser render threw uncaught JS error(s): {err_summary}"
+                    )
+                else:
+                    checks.append(
+                        {
+                            "name": "browser-render",
+                            "status": "passed",
+                            "detail": "no uncaught JS page errors on initial load",
+                        }
+                    )
     finally:
         _stop_process(process)
         log.flush()
